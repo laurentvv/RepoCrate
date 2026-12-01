@@ -41,6 +41,27 @@
       </Directory>
     </StandardDirectory>
 
+    <!--
+      The app keeps its settings in %APPDATA%\repocrate\data (eframe storage). Uninstalling removes
+      that folder; an upgrade keeps it: Windows Installer sets UPGRADINGPRODUCTCODE on a product
+      removed by a major upgrade, and not on a plain Add/Remove Programs uninstall.
+    -->
+    <StandardDirectory Id="AppDataFolder">
+      <Directory Id="AppDataRepoCrate" Name="repocrate">
+        <Component Id="RemoveSettingsFolder" Guid="C89B0D15-7E24-4FA9-B6D3-901A2C4E8F56" Condition="NOT UPGRADINGPRODUCTCODE">
+          <RemoveFolder Id="RemoveRepoCrateFolder" On="uninstall" />
+          <RegistryValue Root="HKLM" Key="Software\RepoCrate" Name="SettingsCleanupFolder" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+        <Directory Id="AppDataRepoCrateData" Name="data">
+          <Component Id="RemoveSettingsFiles" Guid="A4C7E9F2-51D8-4B3A-9E6C-2F81B54D7A33" Condition="NOT UPGRADINGPRODUCTCODE">
+            <RemoveFile Id="RemoveStorageFiles" Name="*" On="uninstall" />
+            <RemoveFolder Id="RemoveDataFolder" On="uninstall" />
+            <RegistryValue Root="HKLM" Key="Software\RepoCrate" Name="SettingsCleanupFiles" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut" Guid="0C8B7E2D-6F41-4A9B-8E53-2D7C1F9A6B34">
         <Shortcut Id="RepoCrateShortcut"
@@ -60,6 +81,8 @@
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="RemoveSettingsFolder" />
+      <ComponentRef Id="RemoveSettingsFiles" />
     </Feature>
   </Package>
 </Wix>
