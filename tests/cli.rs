@@ -108,6 +108,43 @@ fn max_tokens_drops_the_largest_file() {
 }
 
 #[test]
+fn max_tokens_works_with_compression() {
+    let dir = tempfile::tempdir().unwrap();
+    // Mostly comments: much larger on disk than in the compacted payload.
+    for i in 0..4 {
+        let comments = "// a long remark that compaction removes
+"
+        .repeat(200);
+        let code = format!(
+            "fn f{i}() {{ let value = {i}; }}
+"
+        )
+        .repeat(25);
+        write(dir.path(), &format!("f{i}.rs"), &(comments + &code));
+    }
+    let p = dir.path().to_str().unwrap();
+    // The whole compacted payload is over the budget, but part of it fits.
+    let out = cli(&[p, "--compress", "--max-tokens", "900"]);
+    assert!(out.status.success(), "{}", s(&out.stderr));
+    assert!(s(&out.stdout).contains("fn f"));
+    assert!(s(&out.stderr).contains("dropped"));
+}
+
+#[test]
+fn oversized_instructions_file_is_rejected() {
+    let dir = sample();
+    let big = dir.path().join("big-instructions.log");
+    std::fs::write(&big, vec![b'a'; 5 * 1024 * 1024 + 1]).unwrap();
+    let out = cli(&[
+        dir.path().to_str().unwrap(),
+        "--instructions-file",
+        big.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(s(&out.stderr).contains("larger than 5 MB"));
+}
+
+#[test]
 fn compress_removes_full_line_comments() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "a.rs", "// remove this remark\nfn keep() {}\n");

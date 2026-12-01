@@ -419,14 +419,19 @@ impl RepoCrateApp {
     }
 
     /// Deselect the largest selected files until the payload fits the model's context.
+    ///
+    /// Needs the exact payload count: the estimate shown while counting ignores the file map
+    /// and wrappers, and would keep too many files. In compact mode the budget is computed on
+    /// the uncompressed payload, which errs on the safe side.
     pub fn fit_to_context(&mut self) {
         let Some(ctx_len) = self.current_model().map(|m| m.context_length) else {
             return;
         };
-        let overhead = self
-            .total_tokens()
-            .0
-            .saturating_sub(self.selected_file_tokens());
+        let Some(total) = self.total.value else {
+            return;
+        };
+        let overhead =
+            (total + self.total.saved.unwrap_or(0)).saturating_sub(self.selected_file_tokens());
         let files: Vec<(usize, usize)> = (0..self.files.len())
             .filter(|&i| self.selected[i])
             .map(|i| (i, self.files[i].tokens))

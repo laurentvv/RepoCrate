@@ -3,7 +3,7 @@
 //! Same engine as the GUI (scan, ignore rules, token counting, output format), no window.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -227,6 +227,29 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// Instructions from a file: a regular file no larger than a scanned file may be, so a device,
+/// a pipe or a huge file cannot hang the program or exhaust memory.
+fn read_instructions(path: &Path) -> Result<String> {
+    let context = || format!("cannot read instructions file {}", path.display());
+    if !std::fs::metadata(path).with_context(context)?.is_file() {
+        bail!("instructions file {} is not a regular file", path.display());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .with_context(context)?
+        .take(scan::MAX_FILE_SIZE + 1)
+        .read_to_string(&mut text)
+        .with_context(context)?;
+    if text.len() as u64 > scan::MAX_FILE_SIZE {
+        bail!(
+            "instructions file {} is larger than {} MB",
+            path.display(),
+            scan::MAX_FILE_SIZE / (1024 * 1024)
+        );
+    }
+    Ok(text)
+}
+
 fn run(cfg: &Config) -> Result<()> {
     if !cfg.folder.is_dir() {
         bail!("{} is not a folder", cfg.folder.display());
@@ -236,8 +259,7 @@ fn run(cfg: &Config) -> Result<()> {
 
     let mut instructions = cfg.instructions.clone().unwrap_or_default();
     if let Some(f) = &cfg.instructions_file {
-        let text = std::fs::read_to_string(f)
-            .with_context(|| format!("cannot read instructions file {}", f.display()))?;
+        let text = read_instructions(f)?;
         if !instructions.is_empty() {
             instructions.push_str("\n\n");
         }
@@ -323,13 +345,13 @@ fn run(cfg: &Config) -> Result<()> {
             if total <= max {
                 break;
             }
-            let file_tokens: usize = selected.iter().map(|f| f.tokens).sum();
-            let overhead = total.saturating_sub(file_tokens);
             let sized: Vec<(usize, usize)> = selected
                 .iter()
                 .enumerate()
-                .map(|(i, f)| (i, f.tokens))
+                .map(|(i, f)| (i, format::content_tokens(f, cfg.compress)))
                 .collect();
+            let file_tokens: usize = sized.iter().map(|&(_, t)| t).sum();
+            let overhead = total.saturating_sub(file_tokens);
             let drop: HashSet<usize> = budget::files_to_drop(&sized, overhead, max)
                 .into_iter()
                 .collect();

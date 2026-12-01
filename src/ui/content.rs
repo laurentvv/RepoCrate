@@ -601,7 +601,7 @@ Recounting the full payload…"
 
     fn model_gauge(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
-        let (total, _) = self.total_tokens();
+        let (total, exact) = self.total_tokens();
         let mut fit = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(icons::CPU).color(p.text_secondary));
@@ -692,7 +692,9 @@ Recounting the full payload…"
                 Usage::Critical => p.error,
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ctx_len > 0
+                // Only once the exact count is in: fitting on the estimate would keep too much.
+                if exact
+                    && ctx_len > 0
                     && total > ctx_len
                     && ui
                         .add(egui::Button::new(egui::RichText::new("Fit").size(12.0)).small())

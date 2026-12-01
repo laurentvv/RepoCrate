@@ -10,6 +10,7 @@ use super::compress;
 use super::language;
 use super::pastemax_lang;
 use super::scan::FileEntry;
+use super::tokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SortOrder {
@@ -109,6 +110,15 @@ fn content_of<'a>(f: &'a FileEntry, opts: &CopyOptions) -> Cow<'a, str> {
         compress::compact(&f.rel, &f.content)
     } else {
         Cow::Borrowed(&f.content)
+    }
+}
+
+/// Tokens of the content `f` contributes to the payload: compaction changes it, so a token
+/// budget must be computed on this figure rather than on the size of the file on disk.
+pub fn content_tokens(f: &FileEntry, compress: bool) -> usize {
+    match compress::compact(&f.rel, &f.content) {
+        Cow::Owned(packed) if compress => tokens::count(&packed),
+        _ => f.tokens,
     }
 }
 
