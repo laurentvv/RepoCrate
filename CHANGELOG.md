@@ -38,6 +38,9 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
   `1000k tokens`; the "Sensitive" badge tooltip lost a run of stray spaces.
 - **Keyboard shortcuts** (Ctrl+O, Ctrl+Shift+C, Ctrl+F, F5, Esc) no longer act on the window behind an
   open dialog; "Deselect them and copy" now says so when nothing is left to copy.
+- **Windows**: the executables statically link the C runtime, so they run on a clean Windows machine
+  without the Visual C++ redistributable. Previous releases exited at launch with `STATUS_DLL_NOT_FOUND`
+  on such machines (found by installing the MSI in a clean Windows Sandbox).
 
 ## [0.1.2] - 2026-12-01
 
