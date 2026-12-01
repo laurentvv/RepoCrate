@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.100"
 description = "Select repository files, count tokens and copy everything formatted for an LLM — a native Rust port of PasteMax"
 license = "MIT"
+repository = "https://github.com/laurentvv/RepoCrate"
+readme = "README.md"
+keywords = ["llm", "tokens", "gitignore", "egui", "developer-tools"]
+categories = ["development-tools", "gui"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -23,6 +27,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tiktoken-rs = "0.12.1"
 ureq = "3.5.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
 
 [dev-dependencies]
 tempfile = "3.27.0"

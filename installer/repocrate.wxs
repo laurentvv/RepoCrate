@@ -1,0 +1,60 @@
+<!--
+  RepoCrate Windows installer (WiX Toolset v5).
+  Build: see installer/build-msi.ps1. Variables: Version, ExePath.
+  The UpgradeCode must never change: it lets new versions replace old ones.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RepoCrate"
+           Manufacturer="RepoCrate contributors"
+           Version="$(Version)"
+           UpgradeCode="DD54E576-A160-43A2-91DE-1BEEE51E09BB"
+           Scope="perMachine"
+           Compressed="yes"
+           Language="1033">
+
+    <SummaryInformation Description="RepoCrate - pick files, count tokens, paste into any LLM" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RepoCrate is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="RepoCrateIcon" SourceFile="..\assets\icons\repocrate.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RepoCrateIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/laurentvv/RepoCrate" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/laurentvv/RepoCrate/issues" />
+    <Property Id="ARPCOMMENTS" Value="Pick files, count tokens, paste into any LLM." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="RepoCrate">
+        <Component Id="MainExecutable" Bitness="always64">
+          <File Id="RepoCrateExe" Source="$(ExePath)" Name="repocrate.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="LicenseFile" Bitness="always64">
+          <File Id="LicenseTxt" Source="..\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+        </Component>
+        <!-- Lets `repocrate <folder>` work from any terminal. -->
+        <Component Id="PathEntry" Guid="5A0F4C61-3E2B-4C8F-9C1D-7B2E6A9F4D10" Bitness="always64">
+          <Environment Id="RepoCratePath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+          <RegistryValue Root="HKLM" Key="Software\RepoCrate" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="0C8B7E2D-6F41-4A9B-8E53-2D7C1F9A6B34">
+        <Shortcut Id="RepoCrateShortcut"
+                  Name="RepoCrate"
+                  Description="Pick files, count tokens, paste into any LLM"
+                  Target="[INSTALLFOLDER]repocrate.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="RepoCrateIcon" />
+        <RegistryValue Root="HKCU" Key="Software\RepoCrate" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="RepoCrate" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
