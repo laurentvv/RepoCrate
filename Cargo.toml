@@ -2,6 +2,7 @@
 name = "repocrate"
 version = "0.1.2"
 edition = "2024"
+default-run = "repocrate"
 rust-version = "1.100"
 description = "Select repository files, count tokens and copy everything formatted for an LLM — a native Rust port of PasteMax"
 license = "MIT"
@@ -12,6 +13,7 @@ categories = ["development-tools", "gui"]
 
 [dependencies]
 anyhow = "1.0.105"
+arboard = { version = "3.7.0", default-features = false }
 content_inspector = "0.2.4"
 crossbeam-channel = "0.5.17"
 directories = "6.0.0"

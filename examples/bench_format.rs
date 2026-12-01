@@ -65,6 +65,7 @@ fn main() -> anyhow::Result<()> {
         include_binary_paths: false,
         sort: SortOrder::TokensDesc,
         style: OutputStyle::PasteMax,
+        compress: false,
     };
     let out = format::build(&refs, &opts, &dump.instructions);
     std::fs::write(output, &out)?;

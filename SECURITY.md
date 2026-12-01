@@ -22,6 +22,13 @@ Only the latest release is supported with security fixes.
   cannot inject markup. File **contents** are pasted verbatim inside an adaptive code fence: a file can
   still contain text meant to steer the model (prompt injection). Review untrusted repositories before
   pasting them into an assistant.
+- Git selection (in the app and `repocrate-cli --changed*`) runs the local `git` command with read-only
+  queries (`diff --name-only`, `ls-files`, `rev-parse`), `core.fsmonitor` disabled so a repository's own
+  configuration cannot start a program, no index lock, and a base branch that cannot be passed as an
+  option. The app runs it when a folder is opened (to detect the repository and its default branch) and
+  when you ask for a git selection; nothing else uses it.
+- `repocrate-cli` excludes sensitive files unless `--include-sensitive` is given, and says how many it left
+  out.
 
 ## Verifying a release
 

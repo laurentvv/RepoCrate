@@ -58,6 +58,10 @@ pub struct Settings {
     pub include_tree: bool,
     pub include_binary_paths: bool,
     pub output_style: OutputStyle,
+    /// Lossy compaction of file contents in the payload (comments, blank lines).
+    pub compress: bool,
+    /// The sidebar search also looks inside file contents.
+    pub search_content: bool,
     pub auto_reload: bool,
     pub instructions: String,
     pub instructions_height: f32,
@@ -85,6 +89,8 @@ impl Default for Settings {
             include_tree: true,
             include_binary_paths: false,
             output_style: OutputStyle::Structured,
+            compress: false,
+            search_content: false,
             auto_reload: true,
             instructions: String::new(),
             instructions_height: 110.0,

@@ -53,11 +53,20 @@ impl RepoCrateApp {
                     .color(p.text),
             );
             ui.add_space(4.0);
-            let stats = format!(
+            let mut stats = format!(
                 "{} files  ·  ≈{} tokens",
                 n_sel,
                 tokens::format_grouped(total)
             );
+            if self.s.compress
+                && exact
+                && let Some(saved) = self.total.saved.filter(|&s| s > 0)
+            {
+                stats.push_str(&format!(
+                    "  ·  −{} compacted",
+                    tokens::format_grouped(saved)
+                ));
+            }
             let note = if exact {
                 ESTIMATE_NOTE.to_string()
             } else {
@@ -434,7 +443,7 @@ Recounting the full payload…"
             ui.add_space(6.0);
 
             // Copy bar: options, then the copy button (on its own row when space is short).
-            let wide = ui.available_width() >= 880.0;
+            let wide = ui.available_width() >= 1040.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 let mut tree = self.s.include_tree;
@@ -457,6 +466,18 @@ Recounting the full payload…"
                     "List binary files by path in the copied content",
                 ) {
                     self.set_include_binary(bin);
+                }
+                let mut compress = self.s.compress;
+                if widgets::toggle(
+                    ui,
+                    &p,
+                    &mut compress,
+                    "Compact code",
+                    "Lossy: drops full-line comments and blank lines in code, and trailing \
+                     spaces everywhere. Fewer tokens; files on disk are untouched.",
+                ) {
+                    self.s.compress = compress;
+                    self.mark_output_changed();
                 }
                 let mut style = self.s.output_style;
                 egui::ComboBox::from_id_salt("output-style")
@@ -580,7 +601,8 @@ Recounting the full payload…"
 
     fn model_gauge(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
-        let (total, _) = self.total_tokens();
+        let (total, exact) = self.total_tokens();
+        let mut fit = false;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(icons::CPU).color(p.text_secondary));
             let current = self.current_model().cloned();
@@ -670,6 +692,19 @@ Recounting the full payload…"
                 Usage::Critical => p.error,
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Only once the exact count is in: fitting on the estimate would keep too much.
+                if exact
+                    && ctx_len > 0
+                    && total > ctx_len
+                    && ui
+                        .add(egui::Button::new(egui::RichText::new("Fit").size(12.0)).small())
+                        .on_hover_text(
+                            "Deselect the largest files until the payload fits in the model's context",
+                        )
+                        .clicked()
+                {
+                    fit = true;
+                }
                 let text = if ctx_len == 0 {
                     format!("≈{} tokens", tokens::format_grouped(total))
                 } else if total > ctx_len {
@@ -705,6 +740,9 @@ Recounting the full payload…"
                 }
             });
         });
+        if fit {
+            self.fit_to_context();
+        }
     }
 }
 

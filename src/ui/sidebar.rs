@@ -1,6 +1,7 @@
 //! Left panel: file tree with tri-state selection and search.
 
 use egui::{Align, Align2, CornerRadius, FontId, Layout, Sense, UiBuilder, vec2};
+use repocrate::core::git::ChangeScope;
 use repocrate::core::tokens;
 use repocrate::core::tree::NodeKind;
 
@@ -53,16 +54,43 @@ impl RepoCrateApp {
                         self.select_visible(true);
                     }
                 });
+                self.git_menu(ui);
             });
         });
         ui.add_space(6.0);
-        let search = widgets::search_field(
-            ui,
-            &p,
-            &mut self.search,
-            "Search files…  (Ctrl+F)",
-            "tree-search",
-        );
+        let search = ui
+            .horizontal(|ui| {
+                let side = 28.0;
+                let w = (ui.available_width() - side - ui.spacing().item_spacing.x).max(60.0);
+                let search = ui
+                    .allocate_ui(vec2(w, 0.0), |ui| {
+                        ui.set_width(w);
+                        widgets::search_field(
+                            ui,
+                            &p,
+                            &mut self.search,
+                            "Search files…  (Ctrl+F)",
+                            "tree-search",
+                        )
+                    })
+                    .inner;
+                let on = self.s.search_content;
+                if widgets::icon_button_sized(
+                    ui,
+                    &p,
+                    icons::FILE_TEXT,
+                    "Also search inside file contents (case-insensitive for ASCII)",
+                    side,
+                    16.0,
+                    on,
+                )
+                .clicked()
+                {
+                    self.set_search_content(!on);
+                }
+                search
+            })
+            .inner;
         if self.focus_search {
             self.focus_search = false;
             search.request_focus();
@@ -118,6 +146,44 @@ impl RepoCrateApp {
                 self.dialog = Some(Dialog::Preview(self.files[fi].rel.clone()))
             }
             None => {}
+        }
+    }
+
+    /// Git button of the header: select the files a working tree changed.
+    fn git_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let base = self.git_info.as_ref().and_then(|g| g.base.clone());
+        let is_repo = self.git_info.is_some() && !self.files.is_empty();
+        let mut scope = None;
+        ui.add_enabled_ui(is_repo, |ui| {
+            let tip = if is_repo {
+                "Select changed files (git)"
+            } else {
+                ""
+            };
+            let btn = icon_button(ui, &p, icons::GIT_BRANCH, tip);
+            if !is_repo {
+                btn.on_disabled_hover_text("Not a git repository");
+                return;
+            }
+            egui::Popup::menu(&btn).show(|ui| {
+                if ui
+                    .button(format!("{}  Uncommitted changes", icons::GIT_DIFF))
+                    .clicked()
+                {
+                    scope = Some(ChangeScope::Uncommitted);
+                }
+                if let Some(base) = &base
+                    && ui
+                        .button(format!("{}  Changes vs {base}", icons::GIT_DIFF))
+                        .clicked()
+                {
+                    scope = Some(ChangeScope::SinceBase(base.clone()));
+                }
+            });
+        });
+        if let Some(scope) = scope {
+            self.select_git_changes(scope);
         }
     }
 

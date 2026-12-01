@@ -1,13 +1,16 @@
 //! Clipboard output: the Structured XML style and the PasteMax-compatible style
 //! (byte-identical to PasteMax `contentFormatUtils.ts`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::compress;
 use super::language;
 use super::pastemax_lang;
 use super::scan::FileEntry;
+use super::tokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SortOrder {
@@ -97,6 +100,26 @@ pub struct CopyOptions<'a> {
     pub include_binary_paths: bool,
     pub sort: SortOrder,
     pub style: OutputStyle,
+    /// Lossy compaction of file contents (see [`compress::compact`]).
+    pub compress: bool,
+}
+
+/// File content as it goes into the payload.
+fn content_of<'a>(f: &'a FileEntry, opts: &CopyOptions) -> Cow<'a, str> {
+    if opts.compress {
+        compress::compact(&f.rel, &f.content)
+    } else {
+        Cow::Borrowed(&f.content)
+    }
+}
+
+/// Tokens of the content `f` contributes to the payload: compaction changes it, so a token
+/// budget must be computed on this figure rather than on the size of the file on disk.
+pub fn content_tokens(f: &FileEntry, compress: bool) -> usize {
+    match compress::compact(&f.rel, &f.content) {
+        Cow::Owned(packed) if compress => tokens::count(&packed),
+        _ => f.tokens,
+    }
 }
 
 /// Full clipboard payload for the selected files and the user's instructions.
@@ -167,7 +190,7 @@ pub fn base_content(selected: &[&FileEntry], opts: &CopyOptions) -> String {
         out.push_str("\n```");
         out.push_str(&pastemax_lang::for_filename(&f.name));
         out.push('\n');
-        out.push_str(&f.content);
+        out.push_str(&content_of(f, opts));
         out.push_str("\n```\n\n");
     }
     if opts.include_binary_paths && !binary.is_empty() {
@@ -236,7 +259,8 @@ fn structured(selected: &[&FileEntry], opts: &CopyOptions, instructions: &str) -
 
     out.push_str("<documents>\n");
     for (i, f) in text.iter().enumerate() {
-        let fence = fence_for(&f.content);
+        let content = content_of(f, opts);
+        let fence = fence_for(&content);
         out.push_str(&format!(
             "<document index=\"{}\">\n<source>{}</source>\n<document_content>\n",
             i + 1,
@@ -245,8 +269,8 @@ fn structured(selected: &[&FileEntry], opts: &CopyOptions, instructions: &str) -
         out.push_str(&fence);
         out.push_str(&language::for_path(&f.rel));
         out.push('\n');
-        out.push_str(&f.content);
-        if !f.content.ends_with('\n') {
+        out.push_str(&content);
+        if !content.ends_with('\n') {
             out.push('\n');
         }
         out.push_str(&fence);
@@ -431,6 +455,7 @@ mod tests {
             include_binary_paths: true,
             sort: SortOrder::TokensDesc,
             style: OutputStyle::Structured,
+            compress: false,
         };
         let out = build(&[&evil, &bin], &opts, "");
         assert!(out.contains(
@@ -505,6 +530,7 @@ mod tests {
             include_binary_paths: true,
             sort: SortOrder::TokensDesc,
             style: OutputStyle::PasteMax,
+            compress: false,
         };
         let out = base_content(&[&b, &img, &a], &opts);
         let expected = "<file_map>\nC:/repo\n├── src\n│   └── a.rs\n├── b.py\n└── logo.png\n\n</file_map>\n\n\
@@ -529,6 +555,7 @@ mod tests {
             include_binary_paths: true,
             sort: SortOrder::TokensDesc,
             style: OutputStyle::Structured,
+            compress: false,
         };
         let out = build(&[&a, &img], &opts, "Fix the bug\nDetails here");
         let expected = "<task>\nFix the bug\n(The complete instructions are in <user_instructions> at the end, after the files.)\n</task>\n\n\
@@ -538,5 +565,30 @@ mod tests {
         assert_eq!(out, expected);
         assert_eq!(build(&[&a], &opts, ""), build(&[&a], &opts, "   "));
         assert!(!build(&[&a], &opts, "").contains("<task>"));
+    }
+
+    #[test]
+    fn compress_option_compacts_contents() {
+        let a = f("src/a.rs", "// doc\nfn a() {}\n\n", 9, false);
+        let opts = CopyOptions {
+            root_display: "/repo",
+            include_tree: false,
+            include_binary_paths: false,
+            sort: SortOrder::TokensDesc,
+            style: OutputStyle::Structured,
+            compress: true,
+        };
+        let out = build(&[&a], &opts, "");
+        assert!(out.contains("```rust\nfn a() {}\n```"), "{out}");
+        let pm = build(
+            &[&a],
+            &CopyOptions {
+                style: OutputStyle::PasteMax,
+                ..opts
+            },
+            "",
+        );
+        // PasteMax appends "\n```" after the content, which keeps its final newline.
+        assert!(pm.contains("```rust\nfn a() {}\n\n```"), "{pm}");
     }
 }
