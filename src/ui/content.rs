@@ -245,14 +245,18 @@ Recounting the full payload…"
         let inner = rect.shrink2(vec2(12.0, 10.0));
         // Icon tile.
         let tile = egui::Rect::from_min_size(inner.min, vec2(34.0, 34.0));
-        let (tile_bg, tile_fg) = if f.is_binary {
+        let (tile_bg, tile_fg) = if f.sensitive {
+            (p.error.gamma_multiply(0.15), p.error)
+        } else if f.is_binary {
             (p.warning.gamma_multiply(0.15), p.warning)
         } else {
             (p.primary_soft, p.primary)
         };
         ui.painter()
             .rect_filled(tile, CornerRadius::same(8), tile_bg);
-        let icon = if f.is_binary {
+        let icon = if f.sensitive {
+            icons::WARNING
+        } else if f.is_binary {
             icons::BINARY
         } else {
             file_icon(&f.name)

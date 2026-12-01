@@ -248,6 +248,11 @@ impl RepoCrateApp {
                     } else if f.is_binary {
                         badge(ui, "Binary", p.warning, p.warning.gamma_multiply(0.15));
                     }
+                    if f.sensitive {
+                        badge(ui, "Sensitive", p.error, p.error.gamma_multiply(0.15)).on_hover_text(
+                            "Looks like a secret (keys, .env, credentials): never selected automatically,                              copying it asks for confirmation",
+                        );
+                    }
                 }
                 NodeKind::Dir { has_binary, .. } if has_binary && !self.s.include_binary_paths => {
                     badge(ui, "Binary", p.text_secondary, p.bg_tertiary)

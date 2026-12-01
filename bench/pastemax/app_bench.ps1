@@ -1,4 +1,6 @@
 # Launch-time and memory benchmark: packaged PasteMax vs RepoCrate, same repositories.
+# WARNING: force-closes every running PasteMax and RepoCrate process between runs.
+# PasteMax runs with an isolated --user-data-dir and a random local debug port.
 # Usage: app_bench.ps1 -Work <dir holding pastemax\release-builds> -Out <file.json> -Repos <path>, <path>...
 param([string]$Work, [string]$Out, [string[]]$Repos)
 $ErrorActionPreference = 'Stop'
@@ -7,6 +9,7 @@ $rcExe = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'targ
 $prof = "$Work\pm-profile"   # isolated PasteMax profile: the user's own profile is never touched
 $empty = "$Work\empty-folder"; New-Item -ItemType Directory -Force $empty | Out-Null
 $cdp = "$PSScriptRoot\cdp_eval.cjs"
+$port = Get-Random -Minimum 20000 -Maximum 60000
 $repos = [ordered]@{ 'idle' = $null }
 foreach ($r in $Repos) { $repos[(Split-Path -Leaf $r)] = $r.Replace('\', '/') }
 $runs = 3
@@ -22,11 +25,11 @@ function Wait-Window($p) {
 function Stop-All { Get-Process PasteMax, repocrate -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500 }
 function Set-PmFolder($folder) {
   Stop-All
-  $p = Start-Process $pmExe -ArgumentList '--remote-debugging-port=9333', "--user-data-dir=`"$prof`"" -PassThru
+  $p = Start-Process $pmExe -ArgumentList "--remote-debugging-port=$port", "--user-data-dir=`"$prof`"" -PassThru
   Wait-Window $p; Start-Sleep -Seconds 2
-  if ($folder) { $js = "localStorage.clear(); localStorage.setItem('pastemax-selected-folder', '$folder'); 'ok'" }
+  if ($folder) { $js = "localStorage.clear(); localStorage.setItem('pastemax-selected-folder', $(ConvertTo-Json $folder -Compress)); 'ok'" }
   else { $js = "localStorage.clear(); 'ok'" }
-  node $cdp 9333 $js | Out-Null
+  node $cdp $port $js | Out-Null
   Start-Sleep -Seconds 2
   Stop-All
 }
@@ -38,12 +41,12 @@ foreach ($name in $repos.Keys) {
     # ---- PasteMax
     Set-PmFolder $repo
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process $pmExe -ArgumentList '--remote-debugging-port=9333', "--user-data-dir=`"$prof`"" -PassThru
+    $p = Start-Process $pmExe -ArgumentList "--remote-debugging-port=$port", "--user-data-dir=`"$prof`"" -PassThru
     Wait-Window $p; $win = $sw.ElapsedMilliseconds
     $ready = $null
     if ($repo) {
       while ($sw.ElapsedMilliseconds -lt 120000) {
-        $t = node $cdp 9333 "(document.body.innerText.match(/(\d[\d,]*) Files \|/i)||[])[1]||''" 2>$null
+        $t = node $cdp $port "(document.body.innerText.match(/(\d[\d,]*) Files \|/i)||[])[1]||''" 2>$null
         if ($t -match '"([1-9][\d,]*)"') { $ready = $sw.ElapsedMilliseconds; break }
         Start-Sleep -Milliseconds 100
       }

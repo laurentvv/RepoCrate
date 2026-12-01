@@ -3,6 +3,15 @@
 /dist
 Cargo.lock.bak
 
+# Secrets and signing material (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
 # IDE
 .idea/
 .vscode/

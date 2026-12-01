@@ -27,6 +27,8 @@ pub struct FileEntry {
     pub tokens: usize,
     pub content: Arc<str>,
     pub is_binary: bool,
+    /// Looks like a secret (`.env`, keys, credentials): never selected automatically.
+    pub sensitive: bool,
     /// Why the file could not be used (too large, unreadable, …).
     pub skipped: Option<String>,
 }
@@ -213,8 +215,10 @@ pub fn load_file(abs: PathBuf, rel: String, previous: &HashMap<String, FileEntry
         tokens: 0,
         content: Arc::from(""),
         is_binary: false,
+        sensitive: false,
         skipped: None,
     };
+    entry.sensitive = super::sensitive::is_sensitive(&entry.rel);
 
     let meta = match std::fs::metadata(&entry.abs) {
         Ok(m) => m,

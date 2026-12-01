@@ -30,6 +30,7 @@ pub enum Dialog {
     ConfirmUseFolder {
         workspace: String,
     },
+    ConfirmSensitiveCopy,
 }
 
 pub struct Toast {
@@ -303,10 +304,10 @@ impl RepoCrateApp {
                     }
                 }
             }
-            // First visit: select every usable file, as PasteMax does.
+            // First visit: select every usable file, as PasteMax does, except likely secrets.
             None => {
                 for i in 0..self.files.len() {
-                    self.selected[i] = self.selectable(i);
+                    self.selected[i] = self.auto_selectable(i);
                 }
             }
         }
@@ -458,6 +459,12 @@ impl RepoCrateApp {
         f.skipped.is_none() && (self.s.include_binary_paths || !f.is_binary)
     }
 
+    /// Selectable by bulk actions (first visit, select all, folder checkbox): sensitive files
+    /// (`.env`, keys, credentials) can only be ticked one by one.
+    pub fn auto_selectable(&self, i: usize) -> bool {
+        self.selectable(i) && !self.files[i].sensitive
+    }
+
     pub fn toggle_file(&mut self, i: usize) {
         if self.selectable(i) || self.selected[i] {
             self.selected[i] = !self.selected[i];
@@ -478,7 +485,7 @@ impl RepoCrateApp {
         let mut list = Vec::new();
         self.tree.files_under(id, &mut list);
         for i in list {
-            if self.selectable(i) {
+            if self.auto_selectable(i) {
                 self.selected[i] = on;
             } else if !on {
                 self.selected[i] = false;
@@ -507,7 +514,7 @@ impl RepoCrateApp {
                 continue;
             }
             if on {
-                if self.selectable(i) {
+                if self.auto_selectable(i) {
                     self.selected[i] = true;
                 }
             } else {
@@ -520,7 +527,10 @@ impl RepoCrateApp {
     pub fn set_include_binary(&mut self, on: bool) {
         self.s.include_binary_paths = on;
         for i in 0..self.files.len() {
-            if self.files[i].is_binary && self.files[i].skipped.is_none() {
+            if self.files[i].is_binary
+                && self.files[i].skipped.is_none()
+                && !self.files[i].sensitive
+            {
                 self.selected[i] = on;
             }
         }
@@ -545,8 +555,10 @@ impl RepoCrateApp {
         // Nodes are created parent-before-child, so a reverse pass aggregates bottom-up.
         for id in (0..n).rev() {
             if let NodeKind::File(fi) = self.tree.nodes[id].kind {
-                let sel = self.selectable(fi);
-                counts[id] = (usize::from(sel), usize::from(sel && self.selected[fi]));
+                // Folder checkboxes only drive non-sensitive files; a sensitive file ticked by
+                // hand still counts as selected.
+                let sel = self.auto_selectable(fi);
+                counts[id] = (usize::from(sel), usize::from(self.selected[fi]));
             }
             if let Some(parent) = self.tree.nodes[id].parent {
                 counts[parent].0 += counts[id].0;
@@ -708,7 +720,27 @@ impl RepoCrateApp {
         }
     }
 
+    /// Selected files that look like secrets.
+    pub fn selected_sensitive(&self) -> Vec<usize> {
+        (0..self.files.len())
+            .filter(|&i| self.selected[i] && self.files[i].sensitive)
+            .collect()
+    }
+
+    /// Copy the payload, asking first when likely secrets are selected.
     pub fn copy_all(&mut self) {
+        if self.selected_count() == 0 {
+            return;
+        }
+        if !self.selected_sensitive().is_empty() {
+            self.dialog = Some(Dialog::ConfirmSensitiveCopy);
+            return;
+        }
+        self.copy_all_confirmed();
+    }
+
+    /// Copy the payload without the sensitive-file check (after the user confirmed).
+    pub fn copy_all_confirmed(&mut self) {
         let n = self.selected_count();
         if n == 0 {
             return;
@@ -722,6 +754,7 @@ impl RepoCrateApp {
             label: format!("{n} files"),
             folder: self.s.folder.clone(),
             tokens,
+            content_dropped: false,
         });
         self.copied_at = Some(Instant::now());
         self.notify("Copied to clipboard!", false);

@@ -35,6 +35,7 @@ impl RepoCrateApp {
                     (screen.width() * 0.78, screen.height() * 0.78)
                 }
                 Dialog::ConfirmUseFolder { .. } => (440.0, 0.0),
+                Dialog::ConfirmSensitiveCopy => (520.0, 0.0),
                 _ => (screen.width().min(640.0) - 40.0, screen.height() * 0.7),
             };
             ui.set_width(w.max(320.0));
@@ -48,6 +49,7 @@ impl RepoCrateApp {
                 Dialog::ConfirmUseFolder { workspace } => {
                     self.confirm_folder_dialog(ui, workspace, &mut close)
                 }
+                Dialog::ConfirmSensitiveCopy => self.confirm_sensitive_dialog(ui, &mut close),
             }
         });
         if resp.should_close() || close {
@@ -131,10 +133,26 @@ impl RepoCrateApp {
                     .max_height(h - 90.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Large files are shown truncated and without highlighting, so a
+                        // multi-megabyte file cannot freeze the interface.
                         const MAX_HIGHLIGHT: usize = 400_000;
                         if f.content.len() > MAX_HIGHLIGHT {
+                            let mut cut = MAX_HIGHLIGHT;
+                            while !f.content.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  Preview truncated to the first {} KB of {} KB. \
+                                     The full file is still copied.",
+                                    icons::INFO,
+                                    MAX_HIGHLIGHT / 1000,
+                                    f.content.len() / 1000
+                                ))
+                                .color(p.warning),
+                            );
                             ui.add(
-                                egui::Label::new(RichText::new(&*f.content).monospace())
+                                egui::Label::new(RichText::new(&f.content[..cut]).monospace())
                                     .selectable(true),
                             );
                         } else {
@@ -522,15 +540,74 @@ impl RepoCrateApp {
         });
     }
 
+    // ------------------------------------------------------------ sensitive copy
+
+    fn confirm_sensitive_dialog(&mut self, ui: &mut egui::Ui, close: &mut bool) {
+        let p = self.palette;
+        let sensitive = self.selected_sensitive();
+        if sensitive.is_empty() {
+            *close = true;
+            return;
+        }
+        self.dialog_title(ui, icons::WARNING, "Sensitive files selected", close);
+        ui.label(format!(
+            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be pasted into the prompt.",
+            sensitive.len()
+        ));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .show(ui, |ui| {
+                for &i in &sensitive {
+                    ui.label(RichText::new(&self.files[i].rel).monospace().color(p.error));
+                }
+            });
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::secondary_button(ui, &p, Some(icons::WARNING), "Copy anyway").clicked() {
+                *close = true;
+                self.copy_all_confirmed();
+            }
+            if widgets::primary_button(ui, &p, "Deselect them and copy", true, None).clicked() {
+                for i in sensitive {
+                    self.selected[i] = false;
+                }
+                self.mark_selection_changed();
+                *close = true;
+                self.copy_all_confirmed();
+            }
+            if widgets::secondary_button(ui, &p, None, "Cancel").clicked() {
+                *close = true;
+            }
+        });
+    }
+
     // ------------------------------------------------------------ history
 
     fn history_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
         let p = self.palette;
         self.dialog_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Copy History", close);
+        let mut keep = self.s.keep_history;
+        if widgets::toggle(
+            ui,
+            &p,
+            &mut keep,
+            "Keep copy history",
+            "Copied payloads are stored in plain text in the settings file (last 20, up to 1 MB each). \
+             Turning this off erases them.",
+        ) {
+            self.s.set_keep_history(keep);
+        }
+        ui.add_space(6.0);
         if self.s.history.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No copy history available").color(p.text_secondary))
+                let msg = if self.s.keep_history {
+                    "No copy history available"
+                } else {
+                    "Copy history is off: nothing is stored"
+                };
+                ui.label(RichText::new(msg).color(p.text_secondary))
             });
             ui.add_space(20.0);
             return;
@@ -560,7 +637,12 @@ impl RepoCrateApp {
                                     p.bg_tertiary,
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_button(ui, &p, icons::COPY, "Copy to clipboard")
+                                    let enabled = !e.content_dropped;
+                                    if ui
+                                        .add_enabled_ui(enabled, |ui| {
+                                            icon_button(ui, &p, icons::COPY, "Copy to clipboard")
+                                        })
+                                        .inner
                                         .clicked()
                                     {
                                         copy = Some(i);
@@ -575,13 +657,17 @@ impl RepoCrateApp {
                                         .color(p.text_secondary),
                                 );
                             }
-                            let preview: String = e
-                                .content
-                                .lines()
-                                .filter(|l| !l.starts_with('<'))
-                                .take(2)
-                                .collect::<Vec<_>>()
-                                .join("  ");
+                            let preview: String = if e.content_dropped {
+                                "Too large to keep (over 1 MB): only these details were saved."
+                                    .to_string()
+                            } else {
+                                e.content
+                                    .lines()
+                                    .filter(|l| !l.starts_with('<'))
+                                    .take(2)
+                                    .collect::<Vec<_>>()
+                                    .join("  ")
+                            };
                             let preview: String = preview.chars().take(110).collect();
                             ui.add(
                                 egui::Label::new(
@@ -629,7 +715,12 @@ impl RepoCrateApp {
                 .color(p.text_secondary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy to clipboard")
+                let copyable = !e.content_dropped;
+                if ui
+                    .add_enabled_ui(copyable, |ui| {
+                        widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy to clipboard")
+                    })
+                    .inner
                     .clicked()
                 {
                     self.copy_text(e.content.clone(), "History entry");
@@ -652,6 +743,15 @@ impl RepoCrateApp {
                     .max_height(h - 90.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if e.content_dropped {
+                            ui.label(
+                                RichText::new(
+                                    "This payload was over 1 MB, so it was not stored. \
+                                     Only its date, size and folder were kept.",
+                                )
+                                .color(p.text_secondary),
+                            );
+                        }
                         ui.add(
                             egui::Label::new(RichText::new(&e.content).monospace().size(12.0))
                                 .selectable(true),
@@ -820,5 +920,6 @@ fn dialog_key(d: &Dialog) -> &'static str {
         Dialog::HistoryDetail(_) => "history-detail",
         Dialog::CustomTasks => "tasks",
         Dialog::ConfirmUseFolder { .. } => "confirm",
+        Dialog::ConfirmSensitiveCopy => "confirm-sensitive",
     }
 }

@@ -1,8 +1,11 @@
 # PasteMax: time from reload to a fully listed repository, and memory once loaded.
+# WARNING: force-closes every running PasteMax process between runs.
+# PasteMax runs with an isolated --user-data-dir and a random local debug port.
 # Usage: pm_load_bench.ps1 -Work <dir holding pastemax\release-builds> -Repos <path>, <path>...
 param([string]$Work, [string[]]$Repos)
 $ErrorActionPreference = 'Stop'
 $pm = "$Work\pastemax\release-builds\win-unpacked\PasteMax.exe"; $prof = "$Work\pm-profile"; $cdp = "$PSScriptRoot\cdp_eval.cjs"
+$port = Get-Random -Minimum 20000 -Maximum 60000
 $repos = [ordered]@{}
 foreach ($r in $Repos) { $repos[(Split-Path -Leaf $r)] = $r.Replace('\', '/') }
 # Visible file count in the stats line, digits only (the UI groups thousands with spaces).
@@ -12,14 +15,14 @@ foreach ($name in $repos.Keys) {
   $repo = $repos[$name]
   for ($i = 1; $i -le 3; $i++) {
     Get-Process PasteMax -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-    $p = Start-Process $pm -ArgumentList '--remote-debugging-port=9333', "--user-data-dir=`"$prof`"" -PassThru
+    $p = Start-Process $pm -ArgumentList "--remote-debugging-port=$port", "--user-data-dir=`"$prof`"" -PassThru
     Start-Sleep 3
-    node $cdp 9333 "localStorage.clear(); localStorage.setItem('pastemax-selected-folder', '$repo'); setTimeout(() => location.reload(), 50); 'ok'" | Out-Null
+    node $cdp $port "localStorage.clear(); localStorage.setItem('pastemax-selected-folder', $(ConvertTo-Json $repo -Compress)); setTimeout(() => location.reload(), 50); 'ok'" | Out-Null
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $last = ''; $stableSince = $null; $ready = $null
     while ($sw.ElapsedMilliseconds -lt 180000) {
       Start-Sleep -Milliseconds 100
-      $r = (node $cdp 9333 $probe 2>$null) -replace '"', ''
+      $r = (node $cdp $port $probe 2>$null) -replace '"', ''
       if ($r -notmatch [regex]::Escape($repo) + '\|([1-9]\d*)$') { $last = ''; continue }
       if ($r -ne $last) { $last = $r; $stableSince = $sw.ElapsedMilliseconds; continue }
       # Count unchanged for 1.5 s: listing is complete.

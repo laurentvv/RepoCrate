@@ -74,7 +74,15 @@ pub fn fetch() -> anyhow::Result<Vec<ModelInfo>> {
         name: Option<String>,
         context_length: Option<f64>,
     }
-    let body = ureq::get(MODELS_URL)
+    // HTTPS only, bounded time and redirects; ureq also caps the body at 10 MB.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .max_redirects(3)
+        .build()
+        .into();
+    let body = agent
+        .get(MODELS_URL)
         .header("User-Agent", "RepoCrate")
         .call()?
         .body_mut()
@@ -156,6 +164,14 @@ mod tests {
         assert_eq!(format_context(1_500_000), "1.5M tokens");
         assert_eq!(format_context(200_000), "200k tokens");
         assert_eq!(format_context(512), "512 tokens");
+    }
+
+    /// Network test, run on demand: `cargo test -- --ignored fetch_live`.
+    #[test]
+    #[ignore]
+    fn fetch_live() {
+        let models = fetch().expect("model list");
+        assert!(models.len() > 10);
     }
 
     #[test]

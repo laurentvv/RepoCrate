@@ -24,7 +24,11 @@ repositories, so the comparison does not rely on reading the source.
 | `run_bench.py` | Scanner benchmark: warm-up + 5 runs per tool and repository, median time, and a file-by-file diff (kept files, binary detection, token counts). |
 | `pastemax_format.cjs` | Selects every usable text file and formats it with PasteMax's real formatter; dumps the output and the exact file data. Counterpart: `examples/bench_format.rs` (byte comparison and token cost of both styles). |
 | `gen_lang_rs.cjs` | Regenerates `src/core/pastemax_lang.rs` from PasteMax's language tables. |
-| `app_bench.ps1` | Packaged apps: time until the window exists, process count and memory, idle and with each repository loaded. PasteMax runs with an isolated `--user-data-dir`, never the user's profile. |
-| `pm_load_bench.ps1` | PasteMax only: time from a page reload to a complete file list (through the local Chromium debug port, `cdp_eval.cjs`) and memory once loaded. |
+| `app_bench.ps1` | Packaged apps: time until the window exists, process count and memory, idle and (RepoCrate) with each repository loaded. Its PasteMax "with repository" rows are not reliable: the folder written to `localStorage` is not always persisted before the forced restart. Use `pm_load_bench.ps1` for PasteMax with a repository. |
+| `pm_load_bench.ps1` | PasteMax only: time from a page reload to a complete file list (through the local Chromium debug port, `cdp_eval.cjs`) and memory once loaded. These are the PasteMax figures used in the README. |
+
+Both PowerShell scripts **force-close every running PasteMax (and, for `app_bench.ps1`, RepoCrate)
+process** between runs. PasteMax always runs with an isolated `--user-data-dir` and a random local debug
+port; repository paths are JSON-escaped before being written into the page.
 
 Ground truth for ignore rules: `git check-ignore` on every file kept by only one of the tools.
