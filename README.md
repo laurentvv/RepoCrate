@@ -127,7 +127,7 @@ was reproduced with both scanners on a test repository.
 | **Large file preview** | Whole file rendered | Truncated at 400 KB, so a crafted file cannot freeze the window |
 | **Vulnerability reporting** | No policy | [`SECURITY.md`](SECURITY.md) with private reporting |
 
-Dependency check: the 451 crates in `Cargo.lock` have no known vulnerability in the OSV database.
+Dependency check: the 457 crates in `Cargo.lock` have no known vulnerability in the OSV database.
 
 ### Feature differences
 
