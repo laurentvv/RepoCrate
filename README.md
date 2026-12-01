@@ -37,8 +37,8 @@ blow past the context window, or lose the folder structure. RepoCrate fixes that
   typical repository in a fraction of a second, without Node.js or a bundled browser.
 
 RepoCrate is a ground-up Rust port of [PasteMax](https://github.com/kleneway/pastemax) (Electron/React,
-no longer maintained). It keeps PasteMax's workflow and its exact output format as an option, and adds a
-modern structured format, content-based binary detection, incremental rescans and a redesigned UI.
+no longer maintained). It keeps PasteMax's workflow and its exact output format as an option. See
+[RepoCrate vs PasteMax](#repocrate-vs-pastemax) for what changed.
 
 ## Screenshots
 
@@ -50,6 +50,86 @@ modern structured format, content-based binary detection, incremental rescans an
   <img src="docs/images/screenshot-preview.png" alt="File preview with syntax highlighting" width="85%">
   <br><sub>Preview any file with syntax highlighting before adding it to the selection.</sub>
 </p>
+
+## RepoCrate vs PasteMax
+
+RepoCrate keeps everything that made PasteMax useful: the file tree, token counts, task presets,
+workspaces, copy history, the OpenRouter model list and the PasteMax output format. The figures below
+were **measured, not estimated**: both apps on the same Windows 11 machine, on the same four
+repositories, with PasteMax 1.1.1 built from its latest source (Electron 40, its own electron-builder
+configuration) and RepoCrate 0.1.0. The engine benchmarks run **PasteMax's own scanner and formatter
+code** next to RepoCrate's; the harness is in [`bench/pastemax`](bench/pastemax).
+
+### Footprint
+
+| | PasteMax 1.1.1 | RepoCrate 0.1.0 |
+|---|---:|---:|
+| Installer download | 103 MB | **6.4 MB** |
+| Portable executable | 103 MB | **17.4 MB** |
+| Installed on disk | 386 MB, 131 files | **17.4 MB**, 1 executable |
+| Processes | 4 | **1** |
+| Window created after launch | ≈ 330 ms | **≈ 30 ms** |
+| Memory, no folder open | 431 MB | **103 MB** |
+| Memory, 45-file repository | 510 MB | **153 MB** |
+| Memory, 117-file repository | 543 MB | **155 MB** |
+| Memory, 2,400-file repository | 1,641 MB | **188 MB** |
+| Memory, 8,000-file repository | 1,808–1,970 MB | **297 MB** |
+
+Memory is the total working set of all the app's processes, median of three launches.
+
+### Scanning speed
+
+Walk the folder, apply ignore rules, read and tokenize every file. Median of five runs after a warm-up.
+
+| Repository | PasteMax | RepoCrate | Speed-up |
+|---|---:|---:|---:|
+| 43 files | 199 ms | **80 ms** | 2.5× |
+| 117 files | 171 ms | **95 ms** | 1.8× |
+| 2,400 files | 4,320 ms | **506 ms** | 8.5× |
+| 8,000 files | 8,044 ms | **1,598 ms** | 5.0× |
+
+Inside the app, PasteMax needed 0.6 s, 0.7 s, 2.7 s and 8.5–11.9 s to display the complete file list of
+these repositories.
+
+### Correctness
+
+- **Ignore rules.** RepoCrate kept 17 files that PasteMax dropped; `git check-ignore` confirms Git keeps all
+  17. PasteMax loses the root anchor of patterns (`/config.ts` also hides `src/harness/config.ts`) and
+  mishandles re-include chains such as `/img/*` → `!/img/readme/` → `!/img/readme/*.webp`. No file was
+  kept by PasteMax and dropped by RepoCrate.
+- **Binary files.** PasteMax detects binaries by extension only: on one repository it read two binary
+  data files (`.i8`, `.f32`) as text, **428,091 tokens of noise** in the prompt. RepoCrate also inspects the
+  content and lists them as binary.
+- **Paths sent to the model.** PasteMax writes the absolute path of every file (`File: C:/Users/you/...`),
+  which leaks local folder names into every prompt. RepoCrate's structured format uses
+  repository-relative paths.
+- **Compatibility.** RepoCrate's *PasteMax classic* style was compared with PasteMax's real formatter on
+  the four repositories: **byte-identical** output, from 380 KB to 38 MB of text.
+- **Token counts** match PasteMax file for file, except files containing the literal `<|endoftext|>`, which
+  PasteMax strips before counting and RepoCrate counts as text.
+- **Cost of the structured format.** One XML `<document>` per file adds 0.06–0.4 % tokens compared with the
+  PasteMax layout for the same files.
+
+### Feature differences
+
+| | PasteMax | RepoCrate |
+|---|---|---|
+| **Runtime** | Electron (bundled Chromium + Node.js), React UI | Native Rust executable, egui UI, no web runtime |
+| **Output format** | `File: <absolute path>` blocks in `<file_contents>`, instructions at the end | **Structured XML** by default (one `<document>` per file with its relative `<source>`, task recalled at the top, full instructions at the end), or **PasteMax classic**, byte-identical |
+| **Ignore engine** | `.gitignore` files rewritten into prefixed patterns | The [`ignore`](https://crates.io/crates/ignore) crate (ripgrep's engine): Git semantics, nested `.gitignore`, `.ignore`, `.git/info/exclude` |
+| **Changing the ignore mode** | Reloads the whole window | Rescans in place, keeping your selection |
+| **Rescans** | File cache cleared on every reload | Unchanged files (same size and mtime) are reused, only modified files are re-read |
+| **File preview** | Plain text | Syntax highlighting, copy, add/remove from selection |
+| **Remembered between sessions** | One global selection; instructions and "include file tree" are reset | Selection and folded folders **per repository**, instructions, task, output style, model and toggles |
+| **Model list offline** | Cached for 1 hour, then an error and no context gauge | Last cached list whatever its age, then generic 32K–1M context sizes |
+| **Opening a folder** | Folder picker, workspaces | Folder picker, workspaces, recent folders, **drag & drop**, `repocrate <folder>` (the MSI adds it to `PATH`) |
+| **Keyboard** | <kbd>Esc</kbd> to cancel a scan | <kbd>Ctrl</kbd>+<kbd>O</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>F5</kbd>, <kbd>Esc</kbd> |
+| **Sorting** | Tokens or name | Tokens, name or path |
+| **Status** | Unmaintained | Actively developed |
+
+**Where PasteMax is still ahead:** it ships prebuilt macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`)
+packages and checks for updates. RepoCrate currently publishes Windows builds only (macOS and Linux build
+from source) and has no update checker yet.
 
 ## Features
 
@@ -117,9 +197,9 @@ Keep the public API unchanged.
 </user_instructions>
 ````
 
-The **PasteMax classic** style reproduces PasteMax's output byte for byte
-(`<file_map>`, then `File: path` blocks inside `<file_contents>`, then `<user_instructions>`), so existing
-prompts and habits keep working.
+The **PasteMax classic** style reproduces PasteMax's output byte for byte (`<file_map>`, then
+`File: <absolute path>` blocks inside `<file_contents>`, then `<user_instructions>`), verified against
+PasteMax's own formatter, so existing prompts and habits keep working.
 
 > **About token counts.** Counts use OpenAI's `o200k_base` tokenizer and are shown as estimates (≈).
 > Claude and Gemini use their own tokenizers, so their counts will differ; recent Claude models count
@@ -195,6 +275,7 @@ src/
 │   ├── tokens.rs      o200k_base counting
 │   ├── tree.rs        folder tree with aggregated token counts
 │   ├── format.rs      Structured XML and PasteMax output styles
+│   ├── pastemax_lang.rs  PasteMax's language table, generated from its source
 │   ├── models.rs      OpenRouter catalogue and context gauge levels
 │   ├── tasks.rs       task presets
 │   └── watcher.rs     debounced file watcher
@@ -202,6 +283,9 @@ src/
 ├── settings.rs        persisted settings
 └── ui/                egui panels, dialogs, theme and widgets
 ```
+
+`examples/bench_scan.rs` and `examples/bench_format.rs`, with the scripts in `bench/pastemax`, reproduce the
+PasteMax comparison.
 
 Built with [egui/eframe](https://github.com/emilk/egui), [ignore](https://crates.io/crates/ignore),
 [tiktoken-rs](https://crates.io/crates/tiktoken-rs), [notify](https://crates.io/crates/notify),

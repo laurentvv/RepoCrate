@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::language;
+use super::pastemax_lang;
 use super::scan::FileEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -45,9 +46,9 @@ impl SortOrder {
             SortOrder::TokensAsc => {
                 files.sort_by(|a, b| a.tokens.cmp(&b.tokens).then(a.rel.cmp(&b.rel)))
             }
-            SortOrder::NameAsc => files.sort_by_key(|f| f.name.to_lowercase()),
+            SortOrder::NameAsc => files.sort_by(|a, b| locale_cmp(&a.name, &b.name)),
             SortOrder::NameDesc => {
-                files.sort_by_key(|f| f.name.to_lowercase());
+                files.sort_by(|a, b| locale_cmp(&a.name, &b.name));
                 files.reverse();
             }
             SortOrder::PathAsc => files.sort_by(|a, b| a.rel.cmp(&b.rel)),
@@ -62,7 +63,8 @@ pub enum OutputStyle {
     /// full instructions at the end — the layout current vendor prompting guides recommend.
     #[default]
     Structured,
-    /// Byte-compatible with PasteMax (`File: path` blocks inside `<file_contents>`).
+    /// PasteMax's own output: absolute `File:` paths inside `<file_contents>`, PasteMax's
+    /// language table, instructions at the end.
     PasteMax,
 }
 
@@ -82,7 +84,7 @@ impl OutputStyle {
                 "One <document> per file with its <source> path; task recalled at the top, full instructions at the end"
             }
             OutputStyle::PasteMax => {
-                "Exact PasteMax output: File: path blocks inside <file_contents>, instructions at the end"
+                "PasteMax output: absolute File: paths inside <file_contents>, instructions at the end"
             }
         }
     }
@@ -142,12 +144,17 @@ pub fn base_content(selected: &[&FileEntry], opts: &CopyOptions) -> String {
         out.push_str(&file_map(&text, &binary, opts));
     }
 
+    // PasteMax writes absolute paths (forward slashes) and uses its own language table.
+    let root = opts.root_display.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let abs = |f: &FileEntry| format!("{root}/{}", f.rel);
+
     out.push_str("<file_contents>\n");
     for f in &text {
         out.push_str("File: ");
-        out.push_str(&f.rel);
+        out.push_str(&abs(f));
         out.push_str("\n```");
-        out.push_str(&language::for_path(&f.rel));
+        out.push_str(&pastemax_lang::for_filename(&f.name));
         out.push('\n');
         out.push_str(&f.content);
         out.push_str("\n```\n\n");
@@ -156,9 +163,9 @@ pub fn base_content(selected: &[&FileEntry], opts: &CopyOptions) -> String {
         out.push_str("<binary_files>\n");
         for f in &binary {
             out.push_str("File: ");
-            out.push_str(&f.rel);
+            out.push_str(&abs(f));
             out.push_str("\nThis is a file of the type: ");
-            out.push_str(&capitalize(&language::for_path(&f.rel)));
+            out.push_str(&capitalize(&pastemax_lang::for_filename(&f.name)));
             out.push_str("\n\n");
         }
         out.push_str("</binary_files>\n\n");
@@ -304,8 +311,8 @@ fn render(dir: &TreeDir, prefix: &str, out: &mut String) {
     let mut entries: Vec<(&str, Option<&TreeDir>)> =
         dir.dirs.iter().map(|(n, d)| (*n, Some(d))).collect();
     let mut files: Vec<&str> = dir.files.clone();
-    files.sort_by_key(|f| f.to_lowercase());
-    entries.sort_by_key(|(n, _)| n.to_lowercase());
+    files.sort_by(|a, b| locale_cmp(a, b));
+    entries.sort_by(|(a, _), (b, _)| locale_cmp(a, b));
     entries.extend(files.into_iter().map(|f| (f, None)));
     let count = entries.len();
     for (i, (name, sub)) in entries.into_iter().enumerate() {
@@ -319,6 +326,34 @@ fn render(dir: &TreeDir, prefix: &str, out: &mut String) {
             render(sub, &next, out);
         }
     }
+}
+
+/// Primary rank of a character in the ICU root collation, which JavaScript's
+/// `localeCompare` (used by PasteMax) applies: punctuation and symbols, then digits, then
+/// letters (case-insensitive at this level). Non-ASCII characters sort after ASCII letters.
+fn primary(c: char) -> u32 {
+    const PUNCT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    if let Some(i) = PUNCT.find(c) {
+        return i as u32;
+    }
+    match c {
+        '0'..='9' => 100 + (c as u32 - '0' as u32),
+        'a'..='z' | 'A'..='Z' => 200 + (c.to_ascii_lowercase() as u32 - 'a' as u32),
+        _ => 1_000 + c.to_lowercase().next().unwrap_or(c) as u32,
+    }
+}
+
+/// String comparison matching `String.prototype.localeCompare` for file names: primary
+/// differences first, then lowercase before uppercase, then code points.
+pub fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa = a.chars().map(primary);
+    let pb = b.chars().map(primary);
+    pa.cmp(pb)
+        .then_with(|| {
+            let tier = |c: char| u8::from(c.is_uppercase());
+            a.chars().map(tier).cmp(b.chars().map(tier))
+        })
+        .then_with(|| a.cmp(b))
 }
 
 fn capitalize(s: &str) -> String {
@@ -350,6 +385,34 @@ mod tests {
     }
 
     #[test]
+    fn locale_order_matches_icu() {
+        let mut names = vec![
+            "check.py",
+            "check_clay.py",
+            "check_blank.py",
+            "404.html",
+            "_redirects",
+            "Zeta",
+            "alpha",
+            "Alpha",
+        ];
+        names.sort_by(|a, b| locale_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "_redirects",
+                "404.html",
+                "alpha",
+                "Alpha",
+                "check_blank.py",
+                "check_clay.py",
+                "check.py",
+                "Zeta"
+            ]
+        );
+    }
+
+    #[test]
     fn tree_rendering() {
         let t = ascii_tree(&["src/main.rs", "README.md", "src/ui/app.rs"]);
         assert_eq!(
@@ -372,8 +435,8 @@ mod tests {
         };
         let out = base_content(&[&b, &img, &a], &opts);
         let expected = "<file_map>\nC:/repo\n├── src\n│   └── a.rs\n├── b.py\n└── logo.png\n\n</file_map>\n\n\
-<file_contents>\nFile: src/a.rs\n```rust\nfn a() {}\n```\n\nFile: b.py\n```python\nx = 1\n```\n\n\
-<binary_files>\nFile: logo.png\nThis is a file of the type: Png\n\n</binary_files>\n\n</file_contents>\n";
+<file_contents>\nFile: C:/repo/src/a.rs\n```rust\nfn a() {}\n```\n\nFile: C:/repo/b.py\n```python\nx = 1\n```\n\n\
+<binary_files>\nFile: C:/repo/logo.png\nThis is a file of the type: Png\n\n</binary_files>\n\n</file_contents>\n";
         assert_eq!(out, expected);
         let full = full_content(&out, "  explain  ");
         assert!(full.ends_with(
