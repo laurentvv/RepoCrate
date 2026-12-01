@@ -166,16 +166,17 @@ Recounting the full payload…"
 
         // Cards.
         let filter = self.card_filter.trim().to_lowercase();
-        let mut list: Vec<usize> = (0..self.files.len())
-            .filter(|&i| self.selected[i])
-            .filter(|&i| filter.is_empty() || self.files[i].rel.to_lowercase().contains(&filter))
+        let mut refs: Vec<&repocrate::core::scan::FileEntry> = self
+            .files
+            .iter()
+            .zip(&self.selected)
+            .filter(|&(f, &sel)| {
+                sel && (filter.is_empty() || f.rel.to_lowercase().contains(&filter))
+            })
+            .map(|(f, _)| f)
             .collect();
-        {
-            let mut refs: Vec<&repocrate::core::scan::FileEntry> =
-                list.iter().map(|&i| &self.files[i]).collect();
-            self.s.sort.sort(&mut refs);
-            list = refs.iter().map(|f| self.index[&f.rel]).collect();
-        }
+        self.s.sort.sort(&mut refs);
+        let list: Vec<usize> = refs.iter().map(|f| self.index[&f.rel]).collect();
         let sum: usize = self.selected_file_tokens().max(1);
         let avail = ui.available_width();
         let cols = ((avail + GAP) / (CARD_W + GAP)).floor().max(1.0) as usize;
@@ -273,21 +274,16 @@ Recounting the full payload…"
         let text_left = tile.right() + 10.0;
         let actions_w = if f.is_binary { 26.0 } else { 78.0 };
         let text_w = (inner.right() - text_left - actions_w).max(40.0);
-        let name = ui
-            .painter()
-            .layout(f.name.clone(), theme::bold(13.5), p.text, text_w);
-        let name = truncate_galley(ui, &f.name, theme::bold(13.5), p.text, text_w).unwrap_or(name);
+        let name = truncate_galley(ui, &f.name, theme::bold(13.5), p.text, text_w);
         ui.painter()
             .galley(egui::pos2(text_left, inner.top() - 1.0), name, p.text);
         let dir = f.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or(".");
-        if let Some(g) = truncate_galley(ui, dir, FontId::monospace(11.0), p.text_secondary, text_w)
-        {
-            ui.painter().galley(
-                egui::pos2(text_left, inner.top() + 18.0),
-                g,
-                p.text_secondary,
-            );
-        }
+        let dir = truncate_galley(ui, dir, FontId::monospace(11.0), p.text_secondary, text_w);
+        ui.painter().galley(
+            egui::pos2(text_left, inner.top() + 18.0),
+            dir,
+            p.text_secondary,
+        );
 
         // Bottom line: tokens + share bar.
         let info = if f.is_binary {
@@ -712,17 +708,18 @@ Recounting the full payload…"
     }
 }
 
+/// One line of text cut at `width` with an ellipsis.
 fn truncate_galley(
     ui: &egui::Ui,
     text: &str,
     font: FontId,
     color: Color32,
     width: f32,
-) -> Option<std::sync::Arc<egui::Galley>> {
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::single_section(
         text.to_string(),
         egui::TextFormat::simple(font, color),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    Some(ui.painter().layout_job(job))
+    ui.painter().layout_job(job)
 }

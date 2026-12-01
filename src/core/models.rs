@@ -117,13 +117,15 @@ pub fn fetch() -> anyhow::Result<Vec<ModelInfo>> {
 
 /// `"200k tokens"`, `"1M tokens"`, `"1.5M tokens"`, `"N/A"`.
 pub fn format_context(n: usize) -> String {
+    let k = (n + 500) / 1_000;
     if n == 0 {
         "N/A".into()
-    } else if n >= 1_000_000 {
+    } else if k >= 1_000 {
+        // Also covers 999_500..1_000_000, which would otherwise read "1000k".
         let m = format!("{:.1}", n as f64 / 1_000_000.0);
         format!("{}M tokens", m.trim_end_matches(".0"))
     } else if n >= 1_000 {
-        format!("{}k tokens", (n as f64 / 1000.0).round() as usize)
+        format!("{k}k tokens")
     } else {
         format!("{n} tokens")
     }
@@ -164,6 +166,8 @@ mod tests {
         assert_eq!(format_context(1_500_000), "1.5M tokens");
         assert_eq!(format_context(200_000), "200k tokens");
         assert_eq!(format_context(512), "512 tokens");
+        assert_eq!(format_context(999_600), "1M tokens");
+        assert_eq!(format_context(131_072), "131k tokens");
     }
 
     /// Network test, run on demand: `cargo test -- --ignored fetch_live`.

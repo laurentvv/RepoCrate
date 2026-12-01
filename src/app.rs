@@ -41,6 +41,8 @@ pub struct Toast {
 
 pub struct ScanState {
     pub handle: ScanHandle,
+    /// Each scan has its own channel: events of a cancelled scan can never reach its successor.
+    rx: Receiver<ScanEvent>,
     pub progress: (usize, usize),
     pub refresh: bool,
 }
@@ -75,8 +77,6 @@ pub struct RepoCrateApp {
     pub card_filter: String,
 
     pub scan: Option<ScanState>,
-    scan_tx: Sender<ScanEvent>,
-    scan_rx: Receiver<ScanEvent>,
     watcher: Option<FolderWatcher>,
     watch_tx: Sender<ChangeBatch>,
     watch_rx: Receiver<ChangeBatch>,
@@ -124,7 +124,6 @@ impl RepoCrateApp {
         apply_theme_choice(&cc.egui_ctx, s.theme);
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
-        let (scan_tx, scan_rx) = crossbeam_channel::unbounded();
         let (watch_tx, watch_rx) = crossbeam_channel::unbounded();
         let (models_tx, models_rx) = crossbeam_channel::unbounded();
         let (total_tx, total_rx) = crossbeam_channel::unbounded();
@@ -146,8 +145,6 @@ impl RepoCrateApp {
             search_hits: Vec::new(),
             card_filter: String::new(),
             scan: None,
-            scan_tx,
-            scan_rx,
             watcher: None,
             watch_tx,
             watch_rx,
@@ -244,8 +241,6 @@ impl RepoCrateApp {
         if let Some(prev) = self.scan.take() {
             prev.handle.cancel();
         }
-        // Drain stale events from a cancelled scan.
-        while self.scan_rx.try_recv().is_ok() {}
         self.error = None;
         let previous: HashMap<String, FileEntry> = if refresh {
             self.files
@@ -261,11 +256,11 @@ impl RepoCrateApp {
             custom_ignores: self.s.custom_ignores.clone(),
         };
         let ctx = self.ctx.clone();
-        let handle = scan::start(req, previous, self.scan_tx.clone(), move || {
-            ctx.request_repaint()
-        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = scan::start(req, previous, tx, move || ctx.request_repaint());
         self.scan = Some(ScanState {
             handle,
+            rx,
             progress: (0, 0),
             refresh,
         });
@@ -349,19 +344,17 @@ impl RepoCrateApp {
 
     /// Poll background channels. Called once per frame.
     pub fn pump(&mut self) {
-        while let Ok(ev) = self.scan_rx.try_recv() {
+        // Only the current scan's channel is read; a finished event ends the loop because it
+        // replaces (or clears) `self.scan`.
+        while let Some(ev) = self.scan.as_ref().and_then(|s| s.rx.try_recv().ok()) {
             match ev {
                 ScanEvent::Progress { dirs, files } => {
                     if let Some(s) = &mut self.scan {
                         s.progress = (dirs, files);
                     }
                 }
-                ScanEvent::Done { files, elapsed_ms } => {
-                    if self.scan.is_some() {
-                        self.on_scan_done(files, elapsed_ms);
-                    }
-                }
-                ScanEvent::Cancelled => {}
+                ScanEvent::Done { files, elapsed_ms } => self.on_scan_done(files, elapsed_ms),
+                ScanEvent::Cancelled => self.scan = None,
                 ScanEvent::Failed(e) => {
                     self.scan = None;
                     self.error = Some(e);
@@ -395,14 +388,7 @@ impl RepoCrateApp {
                     }
                 }
             }
-            if self
-                .s
-                .model
-                .as_ref()
-                .is_none_or(|id| !self.models.iter().any(|m| &m.id == id))
-            {
-                self.s.model = default_model(&self.models);
-            }
+            self.ensure_valid_model();
         }
         while let Ok((generation, value)) = self.total_rx.try_recv() {
             if generation == self.total.generation {
@@ -430,9 +416,7 @@ impl RepoCrateApp {
     pub fn load_models(&mut self, force: bool) {
         if !force && let Some(cached) = models::load_cached(false) {
             self.models = cached;
-            if self.s.model.is_none() {
-                self.s.model = default_model(&self.models);
-            }
+            self.ensure_valid_model();
             return;
         }
         if self.models_loading {
@@ -445,6 +429,18 @@ impl RepoCrateApp {
             let _ = tx.send(models::fetch().map_err(|e| format!("Failed to load models: {e}")));
             ctx.request_repaint();
         });
+    }
+
+    /// Fall back to the default model when none is chosen or the saved one is not listed.
+    fn ensure_valid_model(&mut self) {
+        if self
+            .s
+            .model
+            .as_ref()
+            .is_none_or(|id| !self.models.iter().any(|m| &m.id == id))
+        {
+            self.s.model = default_model(&self.models);
+        }
     }
 
     pub fn current_model(&self) -> Option<&ModelInfo> {
@@ -508,9 +504,9 @@ impl RepoCrateApp {
 
     /// Select (or deselect) every file visible with the current search.
     pub fn select_visible(&mut self, on: bool) {
-        let filtering = !self.search.trim().is_empty();
+        let term = self.search.trim().to_lowercase();
         for i in 0..self.files.len() {
-            if filtering && !self.file_matches_search(i) {
+            if !term.is_empty() && !self.files[i].rel.to_lowercase().contains(&term) {
                 continue;
             }
             if on {
@@ -631,11 +627,6 @@ impl RepoCrateApp {
         self.rows_dirty = true;
     }
 
-    fn file_matches_search(&self, i: usize) -> bool {
-        let term = self.search.trim().to_lowercase();
-        term.is_empty() || self.files[i].rel.to_lowercase().contains(&term)
-    }
-
     fn apply_search(&mut self) {
         self.search_applied = self.search.clone();
         let term = self.search.trim().to_lowercase();
@@ -743,6 +734,7 @@ impl RepoCrateApp {
     pub fn copy_all_confirmed(&mut self) {
         let n = self.selected_count();
         if n == 0 {
+            self.notify("Nothing to copy: no file is selected", true);
             return;
         }
         let text = self.build_output();
@@ -864,6 +856,10 @@ impl RepoCrateApp {
         let copy = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
         let find = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
         let refresh = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
+        // A modal dialog owns the keyboard: the shortcuts would act on the window behind it.
+        if self.dialog.is_some() {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&open)) {
             self.pick_folder();
         }
