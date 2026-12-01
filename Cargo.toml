@@ -1,0 +1,8 @@
+[package]
+name = "repocrate"
+version = "0.1.0"
+edition = "2024"
+description = "Sélectionne les fichiers d'un repo, compte les tokens et copie le tout formaté pour un LLM — port 100% Rust de PasteMax"
+license = "MIT"
+
+[dependencies]
