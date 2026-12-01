@@ -4,6 +4,11 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Copying now reaches the system clipboard.** eframe was built without its `clipboard` feature, so
+  copies were recorded in the history but nothing could be pasted (affected 0.1.0 and 0.1.1).
+
 ### Security
 
 Fixes from a security audit (dependencies, data handling, injections, packaging):
