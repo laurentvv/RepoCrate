@@ -2,7 +2,7 @@
 
 All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-01
 
 ### Fixed
 
@@ -44,6 +44,6 @@ Fixes from a security audit (dependencies, data handling, injections, packaging)
 First public release: native Rust port of PasteMax with an egui interface, Structured XML and PasteMax
 output styles, `.gitignore`-aware scanning, token counting and context gauge, Windows exe and MSI.
 
-[Unreleased]: https://github.com/laurentvv/RepoCrate/compare/v0.1.1...HEAD
+[0.1.2]: https://github.com/laurentvv/RepoCrate/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/laurentvv/RepoCrate/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/laurentvv/RepoCrate/releases/tag/v0.1.0
