@@ -4,6 +4,7 @@ pub mod format;
 pub mod ignore_rules;
 pub mod language;
 pub mod models;
+pub mod pastemax_lang;
 pub mod scan;
 pub mod tasks;
 pub mod tokens;
