@@ -826,7 +826,7 @@ impl RepoCrateApp {
                                 }
                             }
                             None => {
-                                t.id = tasks::id_from_label(&t.label);
+                                t.id = tasks::unique_id(&t.label, &all);
                                 self.s.custom_tasks.push(t);
                             }
                         }

@@ -171,10 +171,17 @@ pub fn collect_gitignores(root: &Path) -> Vec<GitignoreFile> {
             .collect::<Vec<_>>(),
     );
     let mut out = Vec::new();
+    // Same walk rules as an Automatic scan (`scan::run`): rules above `root` are not applied,
+    // so the dialog lists exactly the files the scan honours.
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
+        .parents(false)
         .git_ignore(true)
+        .git_exclude(true)
+        .git_global(false)
+        .ignore(true)
         .require_git(false)
+        .follow_links(false)
         .filter_entry(move |e| {
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());
             !defaults.matched(e.path(), is_dir).is_ignore()
@@ -226,6 +233,37 @@ mod tests {
         assert!(pats.contains(&"Cargo.lock".to_string()));
         let auto = active_patterns(IgnoreMode::Automatic, &["*.snap".into()]);
         assert!(!auto.contains(&"*.snap".to_string()));
+    }
+
+    #[test]
+    fn gitignores_above_root_are_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        // An ignore file in the parent folder must not hide the repository's own rules.
+        std::fs::write(
+            dir.path().join(".gitignore"),
+            "inner
+",
+        )
+        .unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("inner")).unwrap();
+        std::fs::write(
+            repo.join(".gitignore"),
+            "*.log
+",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("inner/.gitignore"),
+            "# c
+*.tmp
+",
+        )
+        .unwrap();
+        let found = collect_gitignores(&repo);
+        let dirs: Vec<&str> = found.iter().map(|g| g.dir.as_str()).collect();
+        assert_eq!(dirs, ["./", "inner"]);
+        assert_eq!(found[1].patterns, ["*.tmp"]);
     }
 
     #[test]

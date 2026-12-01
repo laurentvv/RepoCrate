@@ -108,6 +108,24 @@ pub fn id_from_label(label: &str) -> String {
         .collect()
 }
 
+/// Id for a new task, unique among `all`: labels that differ only by dropped characters
+/// (`Docs!` / `Docs?`, or non-ASCII ones) would otherwise share an id, and editing or deleting
+/// one would hit the other.
+pub fn unique_id(label: &str, all: &[TaskType]) -> String {
+    let base = match id_from_label(label) {
+        id if id.is_empty() => "custom".to_string(),
+        id => id,
+    };
+    let taken = |id: &str| all.iter().any(|t| t.id == id);
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !taken(id))
+        .expect("an unbounded range always yields a free id")
+}
+
 /// Validate a custom task label against the existing ones (`editing` = id being edited).
 pub fn validate_label(
     label: &str,
@@ -145,5 +163,21 @@ mod tests {
         );
         assert!(validate_label("Docs", &all, None).is_ok());
         assert!(all[2].prompt.contains("\n\n- Identify code smells"));
+    }
+
+    #[test]
+    fn unique_ids_never_collide() {
+        let mut all = defaults();
+        assert_eq!(unique_id("Docs!", &all), "docs");
+        all.push(TaskType {
+            id: "docs".into(),
+            label: "Docs!".into(),
+            description: String::new(),
+            prompt: String::new(),
+        });
+        assert_eq!(unique_id("Docs?", &all), "docs-2");
+        assert_eq!(unique_id("Feature!", &all), "feature-2");
+        assert_eq!(unique_id("Révision", &all), "rvision");
+        assert_eq!(unique_id("日本語", &all), "custom");
     }
 }
