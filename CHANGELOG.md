@@ -2,7 +2,7 @@
 
 All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
 ### Added
 
@@ -15,7 +15,8 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
   trailing spaces everywhere; the tokens saved are shown next to the total.
 - **Content search**: the sidebar search can also look inside file contents.
 - **`repocrate-cli`**: a command-line companion with the same scan and output styles, writing to stdout,
-  a file or the clipboard, with git filters, include/ignore patterns and a token budget.
+  a file or the clipboard, with git filters, include/ignore patterns and a token budget. The Windows
+  installer puts it next to the app, and the release assets carry a standalone executable.
 
 ### Changed
 
@@ -80,7 +81,8 @@ Fixes from a security audit (dependencies, data handling, injections, packaging)
 First public release: native Rust port of PasteMax with an egui interface, Structured XML and PasteMax
 output styles, `.gitignore`-aware scanning, token counting and context gauge, Windows exe and MSI.
 
-[Unreleased]: https://github.com/laurentvv/RepoCrate/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/laurentvv/RepoCrate/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/laurentvv/RepoCrate/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/laurentvv/RepoCrate/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/laurentvv/RepoCrate/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/laurentvv/RepoCrate/releases/tag/v0.1.0
