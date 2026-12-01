@@ -1,23 +1,34 @@
-# Build the release executable and the MSI installer into dist/.
+# Build the release executable and the MSI installer into dist/, with SHA256SUMS.txt.
 # Requirements: Rust toolchain, WiX Toolset v5 CLI (`dotnet tool install --global wix`).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-cargo build --release
+$version = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if (-not $version) { throw 'could not read a x.y.z version from Cargo.toml' }
+
+# --locked: build exactly the dependency versions recorded in Cargo.lock.
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 New-Item -ItemType Directory -Force dist | Out-Null
 $exe = Join-Path $root 'target\release\repocrate.exe'
-Copy-Item $exe "dist\RepoCrate-$version-windows-x64.exe" -Force
+$exeOut = "RepoCrate-$version-windows-x64.exe"
+$msiOut = "RepoCrate-$version-windows-x64.msi"
+Copy-Item $exe "dist\$exeOut" -Force
 
 Push-Location installer
-wix build repocrate.wxs -arch x64 -d "Version=$version" -d "ExePath=$exe" -o "..\dist\RepoCrate-$version-windows-x64.msi"
+wix build repocrate.wxs -arch x64 -d "Version=$version" -d "ExePath=$exe" -o "..\dist\$msiOut"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw 'wix build failed' }
+Remove-Item "dist\RepoCrate-$version-windows-x64.wixpdb" -ErrorAction SilentlyContinue
 
-Get-ChildItem dist | ForEach-Object {
-    '{0}  {1:N1} MB  {2}' -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+# Checksums in `sha256sum -c` format, for the release page.
+$sums = foreach ($name in $exeOut, $msiOut) {
+    '{0} *{1}' -f (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower(), $name
 }
+[IO.File]::WriteAllLines((Join-Path $root 'dist\SHA256SUMS.txt'), [string[]]$sums)
+
+Get-Content dist\SHA256SUMS.txt
+"wix $(wix --version) | $(rustc --version)"

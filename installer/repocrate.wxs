@@ -46,7 +46,8 @@
                   Target="[INSTALLFOLDER]repocrate.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="RepoCrateIcon" />
-        <RegistryValue Root="HKCU" Key="Software\RepoCrate" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <!-- Per-machine package: the key path lives in HKLM, not in the installing admin's HKCU. -->
+        <RegistryValue Root="HKLM" Key="Software\RepoCrate" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
 
