@@ -1,0 +1,7 @@
+# Ship self-contained executables: statically link the C runtime so a clean
+# Windows machine does not need the Visual C++ redistributable (vcruntime140.dll).
+# Without this, the exes exit with STATUS_DLL_NOT_FOUND (0xC0000135) at launch.
+# Documented in the Rust Reference, "Linkage": both runtimes exist for
+# x86_64-pc-windows-msvc; the default is dynamic.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
