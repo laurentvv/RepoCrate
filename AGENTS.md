@@ -104,7 +104,9 @@ The dependency (`duckdb>=1.1.0`) is declared in the script (PEP 723): uv builds 
 *(schema contracts, product invariants, domain rules…)*
 
 ### Pitfalls & lessons (dated format)
-- **[YYYY-MM-DD] context** — rule kept. *(Lessons live HERE, never in the common block: it is overwritten on every sync.)*
+- **[2026-12-01] Rust MSVC release binaries** — `.cargo/config.toml` pins `-C target-feature=+crt-static`: the MSVC toolchain links the CRT dynamically by default (`vcruntime140.dll`), which a clean Windows machine does not ship → `STATUS_DLL_NOT_FOUND` (0xC0000135) at launch. All 0.1.x builds were affected; never remove that flag without re-testing on a clean machine.
+- **[2026-12-01] Releases** — every Windows build is verified in a clean Windows Sandbox (silent install, GUI launch, CLI run, uninstall, snapshot diff) BEFORE publishing: the dev machine hides missing redistributables, PATH and registry effects. msiexec returns before the install finishes — wait on the installed artifacts, not on the process exit.
+- **[2026-12-01] MSI uninstall vs upgrade** — components that clean per-user data (`%APPDATA%\repocrate`) must be conditioned on `NOT UPGRADINGPRODUCTCODE` (set on a product removed by a major upgrade, never by an Add/Remove Programs uninstall); otherwise every upgrade wipes the user's settings.
 
 ### References
 - Long context: `PROJECT_MEMORY.md` / `docs/memory_bank/…`
