@@ -4,6 +4,24 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Git selection**: select the files with uncommitted changes, or every file that differs from the
+  default branch (`origin/HEAD`, `main` or `master`), untracked files included. Runs the `git` command
+  line with repository hooks such as `core.fsmonitor` disabled.
+- **Fit to context**: when the payload exceeds the model's context, **Fit** deselects the largest files
+  until it fits.
+- **Compact code** (lossy, off by default): drops full-line comments and blank lines from code and
+  trailing spaces everywhere; the tokens saved are shown next to the total.
+- **Content search**: the sidebar search can also look inside file contents.
+- **`repocrate-cli`**: a command-line companion with the same scan and output styles, writing to stdout,
+  a file or the clipboard, with git filters, include/ignore patterns and a token budget.
+
+### Changed
+
+- The *Applied Ignore Patterns* dialog reads `.gitignore` files in the background instead of freezing the
+  window on large repositories.
+
 ### Fixed
 
 - **Scans**: a scan cancelled by opening another folder (or by a live reload) could still deliver

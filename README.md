@@ -144,6 +144,11 @@ Dependency check: the 457 crates in `Cargo.lock` have no known vulnerability in 
 | **Opening a folder** | Folder picker, workspaces | Folder picker, workspaces, recent folders, **drag & drop**, `repocrate <folder>` (the MSI adds it to `PATH`) |
 | **Keyboard** | <kbd>Esc</kbd> to cancel a scan | <kbd>Ctrl</kbd>+<kbd>O</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>F5</kbd>, <kbd>Esc</kbd> |
 | **Sorting** | Tokens or name | Tokens, name or path |
+| **Search** | File names and paths | File names and paths, or **inside file contents** (one toggle) |
+| **Git** | None | **Select changed files** in one click: uncommitted changes, or everything that differs from the default branch (the content of a pull request) |
+| **Over the context limit** | The gauge turns red | The gauge turns red, and **Fit** deselects the largest files until the payload fits |
+| **Token savings** | None | Optional **Compact code**: drops full-line comments and blank lines from code, shows the tokens saved |
+| **Command line** | None (the app only) | **`repocrate-cli`**: same scan and output from a terminal or a script (stdout, file or clipboard, git filters, token budget) |
 | **Status** | Unmaintained | Actively developed |
 
 **Where PasteMax is still ahead:** it ships prebuilt macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`)
@@ -155,7 +160,10 @@ from source) and has no update checker yet.
 **Selection**
 - File tree with tri-state checkboxes: selecting a folder selects everything below it.
 - Token count for each file and folder, with a share bar on every selected file card.
-- Live search (<kbd>Ctrl</kbd>+<kbd>F</kbd>), expand/collapse all, select/deselect all, sorting by tokens, name or path.
+- Live search (<kbd>Ctrl</kbd>+<kbd>F</kbd>) on names and paths, optionally inside file contents; expand/collapse
+  all, select/deselect all, sorting by tokens, name or path.
+- **Git selection**: one click selects the files with uncommitted changes, or every file that differs from
+  the default branch (`origin/HEAD`, `main` or `master`), untracked files included.
 - Selection and folded folders are remembered per repository.
 
 **Exclusions**
@@ -166,8 +174,12 @@ from source) and has no update checker yet.
 
 **Output**
 - Exact token count of the final clipboard payload (tiktoken `o200k_base`, embedded, works offline).
-- Context gauge for the selected model, with warnings at 75 %, 90 % and over the limit.
+- Context gauge for the selected model, with warnings at 75 %, 90 % and over the limit; **Fit** deselects
+  the largest files until the payload fits.
 - Two output styles (see below), optional file map, optional list of binary files.
+- Optional **Compact code** (lossy, off by default): full-line comments and blank lines are dropped from
+  code, trailing spaces everywhere; indentation and comments sharing a line with code are kept. The
+  tokens saved are shown next to the total.
 - Task presets (*Feature*, *Refactor*, *Question*, *Debug*) and your own custom presets fill in the instructions.
 - Copy history of the last 20 payloads (bounded in size, can be turned off).
 
@@ -181,6 +193,7 @@ from source) and has no update checker yet.
 **Workflow**
 - Live reload: a debounced file watcher rescans on change and re-reads only modified files.
 - Workspaces and recent folders, drag & drop a folder onto the window, or launch `repocrate <folder>`.
+- A command-line companion, `repocrate-cli`, for scripts and terminals (see [Command line](#command-line)).
 - Light, dark and system themes.
 
 ## Output format
@@ -254,8 +267,9 @@ cd RepoCrate
 cargo build --release
 ```
 
-The executable is `target/release/repocrate` (`repocrate.exe` on Windows). Copy it anywhere on your
-`PATH`; it has no runtime dependencies.
+The executables are `target/release/repocrate` (the app) and `target/release/repocrate-cli` (the
+[command line](#command-line)), with `.exe` on Windows. Copy them anywhere on your `PATH`; they have no
+runtime dependencies. Git selection needs `git` on the `PATH`.
 
 <details>
 <summary>Linux build dependencies</summary>
@@ -284,6 +298,34 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 | <kbd>F5</kbd> | Rescan the folder |
 | <kbd>Esc</kbd> | Cancel a running scan |
 
+### Command line
+
+`repocrate-cli` builds the same payload without a window, for scripts, terminals and editors. By default it
+selects every usable text file (secrets excluded, like the app's first visit) and prints to stdout; a
+summary goes to stderr.
+
+```sh
+repocrate-cli . -i "Review this branch" --changed-since auto --copy     # the pull request, to the clipboard
+repocrate-cli path/to/repo --include "src/**" --max-tokens 120000 -o prompt.md
+repocrate-cli . --changed --compress --style pastemax | less
+```
+
+| Option | Effect |
+|---|---|
+| `-o, --out <FILE>` / `-c, --copy` | Write to a file / to the clipboard (default: stdout) |
+| `-i, --instructions <TEXT>`, `--instructions-file <FILE>` | Instructions, appended as `<user_instructions>` |
+| `--style structured\|pastemax`, `--sort …`, `--no-tree`, `--include-binary` | Same output options as the app |
+| `--compress` | Lossy compaction of code (comments, blank lines) |
+| `--include <PATTERN>`, `--ignore <PATTERN>` | Keep / drop files (gitignore syntax, repeatable) |
+| `--global-ignore` | Global ignore mode instead of `.gitignore` files |
+| `--changed`, `--changed-since <BASE\|auto>` | Only uncommitted files / files changed against a branch |
+| `--include-sensitive` | Also include files that look like secrets |
+| `--max-tokens <N>` | Drop the largest files until the payload fits |
+| `-q, --quiet`, `-h, --help`, `-V, --version` | |
+
+Exit codes: `0` success, `1` error (for example, nothing left to copy), `2` invalid arguments. On Linux the
+clipboard is owned by the running process, so prefer piping to `wl-copy` or `xclip` over `--copy`.
+
 ## Privacy
 
 RepoCrate is offline-first. Your files never leave your machine: the only network request downloads the
@@ -305,9 +347,14 @@ src/
 │   ├── pastemax_lang.rs  PasteMax's language table, generated from its source
 │   ├── models.rs      OpenRouter catalogue and context gauge levels
 │   ├── tasks.rs       task presets
+│   ├── git.rs         changed files through the git CLI
+│   ├── budget.rs      fit a selection into a token budget
+│   ├── compress.rs    optional comment / blank-line compaction
+│   ├── search.rs      content search
 │   └── watcher.rs     debounced file watcher
 ├── app.rs             application state: scans, selection, copy
 ├── settings.rs        persisted settings
+├── bin/repocrate-cli.rs  command-line front-end
 └── ui/                egui panels, dialogs, theme and widgets
 ```
 
@@ -322,7 +369,7 @@ Built with [egui/eframe](https://github.com/emilk/egui), [ignore](https://crates
 ## Development
 
 ```sh
-cargo test                     # unit tests: scanning, ignore rules, output formats, tokens
+cargo test                     # unit and CLI tests: scanning, ignore rules, formats, git, tokens
 cargo clippy --all-targets     # lints, expected to be clean
 cargo run -- path/to/repo      # run in debug mode on a folder
 ```
@@ -335,7 +382,8 @@ The app icon is generated by `assets/icons/make_icon.py`.
 
 - Prebuilt binaries for macOS and Linux, code-signed Windows builds
 - Per-vendor token counting (Claude and Gemini count endpoints, opt-in)
-- Content search and saved selection presets
+- Saved selection presets
+- `repocrate-cli` in the Windows installer and release assets
 
 ## Acknowledgements
 

@@ -5,9 +5,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
+use rayon::prelude::*;
+use repocrate::core::budget;
 use repocrate::core::format::{self, CopyOptions};
+use repocrate::core::git::{self, ChangeScope};
+use repocrate::core::ignore_rules::GitignoreFile;
 use repocrate::core::models::{self, ModelInfo};
 use repocrate::core::scan::{self, FileEntry, ScanEvent, ScanHandle, ScanRequest};
+use repocrate::core::search;
 use repocrate::core::tasks::{self, TaskType};
 use repocrate::core::tokens;
 use repocrate::core::tree::{FileTree, NodeId, NodeKind};
@@ -51,8 +56,19 @@ pub struct ScanState {
 pub struct TotalTokens {
     pub generation: u64,
     pub value: Option<usize>,
+    /// Tokens saved by compact mode (uncompressed minus compressed payload), when known.
+    pub saved: Option<usize>,
     pub dirty_since: Option<Instant>,
 }
+
+/// What is known about the opened folder as a git working tree.
+#[derive(Debug, Clone)]
+pub struct GitInfo {
+    /// The branch pull requests usually target, when one was found.
+    pub base: Option<String>,
+}
+
+type TotalMsg = (u64, usize, Option<usize>);
 
 pub struct RepoCrateApp {
     pub s: Settings,
@@ -74,6 +90,8 @@ pub struct RepoCrateApp {
     pub search_applied: String,
     /// Nodes matching the search (or with matching descendants).
     pub search_hits: Vec<bool>,
+    /// Per file: its path (or, with content search on, its content) matches the search.
+    pub search_file_hits: Vec<bool>,
     pub card_filter: String,
 
     pub scan: Option<ScanState>,
@@ -94,8 +112,13 @@ pub struct RepoCrateApp {
 
     // Totals.
     pub total: TotalTokens,
-    total_tx: Sender<(u64, usize)>,
-    total_rx: Receiver<(u64, usize)>,
+    total_tx: Sender<TotalMsg>,
+    total_rx: Receiver<TotalMsg>,
+
+    // Git. `None` = not a repository, or not probed yet.
+    pub git_info: Option<GitInfo>,
+    git_probe_rx: Option<Receiver<Option<GitInfo>>>,
+    git_select_rx: Option<Receiver<Result<Vec<String>, String>>>,
 
     pub dialog: Option<Dialog>,
     pub toast: Option<Toast>,
@@ -107,7 +130,9 @@ pub struct RepoCrateApp {
     pub new_ignore_pattern: String,
     pub ignore_search: String,
     pub ignore_draft: Option<(repocrate::core::ignore_rules::IgnoreMode, Vec<String>)>,
-    pub gitignores: Option<Vec<repocrate::core::ignore_rules::GitignoreFile>>,
+    pub gitignores: Option<Vec<GitignoreFile>>,
+    /// Pending background read of the `.gitignore` files; dropped to discard the result.
+    pub gitignores_rx: Option<Receiver<Vec<GitignoreFile>>>,
     pub task_draft: TaskType,
     pub task_editing: Option<String>,
     pub task_error: Option<String>,
@@ -143,6 +168,7 @@ impl RepoCrateApp {
             search: String::new(),
             search_applied: String::new(),
             search_hits: Vec::new(),
+            search_file_hits: Vec::new(),
             card_filter: String::new(),
             scan: None,
             watcher: None,
@@ -160,10 +186,14 @@ impl RepoCrateApp {
             total: TotalTokens {
                 generation: 0,
                 value: Some(0),
+                saved: None,
                 dirty_since: None,
             },
             total_tx,
             total_rx,
+            git_info: None,
+            git_probe_rx: None,
+            git_select_rx: None,
             dialog: None,
             toast: None,
             copied_at: None,
@@ -173,6 +203,7 @@ impl RepoCrateApp {
             ignore_search: String::new(),
             ignore_draft: None,
             gitignores: None,
+            gitignores_rx: None,
             task_draft: empty_task(),
             task_editing: None,
             task_error: None,
@@ -221,6 +252,10 @@ impl RepoCrateApp {
         self.tree = FileTree::default();
         self.selected.clear();
         self.gitignores = None;
+        self.gitignores_rx = None;
+        self.git_info = None;
+        self.git_probe_rx = None;
+        self.git_select_rx = None;
         self.search.clear();
         self.watcher = None;
         self.start_scan(false);
@@ -230,6 +265,7 @@ impl RepoCrateApp {
         if self.root.is_some() {
             self.save_selection();
             self.gitignores = None;
+            self.gitignores_rx = None;
             self.start_scan(true);
         }
     }
@@ -311,8 +347,106 @@ impl RepoCrateApp {
         self.mark_selection_changed();
         if !refresh {
             self.notify(&format!("Found {} files", self.files.len()), false);
+            self.probe_git();
         }
         self.start_watcher();
+    }
+
+    /// Find out, off the UI thread, whether the folder is a git repository and its base branch.
+    fn probe_git(&mut self) {
+        self.git_info = None;
+        self.git_probe_rx = None;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let info = git::is_repo(&root).then(|| GitInfo {
+                base: git::default_base(&root),
+            });
+            let _ = tx.send(info);
+            ctx.request_repaint();
+        });
+        self.git_probe_rx = Some(rx);
+    }
+
+    /// List the files changed in `scope` on a background thread; the selection is replaced
+    /// when the answer arrives (see `pump`).
+    pub fn select_git_changes(&mut self, scope: ChangeScope) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = git::changed_files(&root, &scope).map_err(|e| e.to_string());
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+        self.git_select_rx = Some(rx);
+    }
+
+    fn apply_git_selection(&mut self, paths: Vec<String>) {
+        let mut targets = Vec::new();
+        let mut sensitive = 0usize;
+        for rel in &paths {
+            let Some(&i) = self.index.get(rel) else {
+                continue;
+            };
+            if self.auto_selectable(i) {
+                targets.push(i);
+            } else if self.selectable(i) && self.files[i].sensitive {
+                sensitive += 1;
+            }
+        }
+        if targets.is_empty() && sensitive == 0 {
+            // Keep the current selection: replacing it with nothing would only lose work.
+            self.notify("No changed files", false);
+            return;
+        }
+        self.selected.iter_mut().for_each(|s| *s = false);
+        for &i in &targets {
+            self.selected[i] = true;
+        }
+        self.mark_selection_changed();
+        let n = targets.len();
+        let mut msg = format!("Selected {n} changed file{}", if n == 1 { "" } else { "s" });
+        if sensitive > 0 {
+            msg.push_str(&format!(" ({sensitive} sensitive skipped)"));
+        }
+        self.notify(&msg, false);
+    }
+
+    /// Deselect the largest selected files until the payload fits the model's context.
+    pub fn fit_to_context(&mut self) {
+        let Some(ctx_len) = self.current_model().map(|m| m.context_length) else {
+            return;
+        };
+        let overhead = self
+            .total_tokens()
+            .0
+            .saturating_sub(self.selected_file_tokens());
+        let files: Vec<(usize, usize)> = (0..self.files.len())
+            .filter(|&i| self.selected[i])
+            .map(|i| (i, self.files[i].tokens))
+            .collect();
+        let drop = budget::files_to_drop(&files, overhead, ctx_len);
+        if drop.is_empty() {
+            return;
+        }
+        for &i in &drop {
+            self.selected[i] = false;
+        }
+        self.mark_selection_changed();
+        let n = drop.len();
+        self.notify(
+            &format!(
+                "Deselected {n} file{} to fit the context",
+                if n == 1 { "" } else { "s" }
+            ),
+            false,
+        );
     }
 
     fn start_watcher(&mut self) {
@@ -390,9 +524,25 @@ impl RepoCrateApp {
             }
             self.ensure_valid_model();
         }
-        while let Ok((generation, value)) = self.total_rx.try_recv() {
+        while let Ok((generation, value, saved)) = self.total_rx.try_recv() {
             if generation == self.total.generation {
                 self.total.value = Some(value);
+                self.total.saved = saved;
+            }
+        }
+        if let Some(info) = self.git_probe_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.git_probe_rx = None;
+            self.git_info = info;
+        }
+        if let Some(res) = self
+            .git_select_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.git_select_rx = None;
+            match res {
+                Ok(paths) => self.apply_git_selection(paths),
+                Err(e) => self.notify(&e, true),
             }
         }
         if let Some(since) = self.total.dirty_since {
@@ -504,9 +654,13 @@ impl RepoCrateApp {
 
     /// Select (or deselect) every file visible with the current search.
     pub fn select_visible(&mut self, on: bool) {
-        let term = self.search.trim().to_lowercase();
+        let searching = !self.search.trim().is_empty();
+        if searching && self.search != self.search_applied {
+            self.apply_search();
+        }
         for i in 0..self.files.len() {
-            if !term.is_empty() && !self.files[i].rel.to_lowercase().contains(&term) {
+            // Exactly the files the tree shows as hits (path, or content when enabled).
+            if searching && !self.search_file_hits.get(i).copied().unwrap_or(false) {
                 continue;
             }
             if on {
@@ -537,6 +691,7 @@ impl RepoCrateApp {
         self.recount();
         self.total.generation += 1;
         self.total.value = None;
+        self.total.saved = None;
         self.total.dirty_since = Some(Instant::now());
         self.ctx.request_repaint_after(Duration::from_millis(260));
     }
@@ -627,17 +782,43 @@ impl RepoCrateApp {
         self.rows_dirty = true;
     }
 
-    fn apply_search(&mut self) {
+    /// Toggle content search and force the next frame to search again.
+    pub fn set_search_content(&mut self, on: bool) {
+        self.s.search_content = on;
+        self.search_applied = String::from("\u{0}");
+    }
+
+    pub fn apply_search(&mut self) {
         self.search_applied = self.search.clone();
-        let term = self.search.trim().to_lowercase();
+        let needle = self.search.trim();
+        let term = needle.to_lowercase();
         let n = self.tree.nodes.len();
         let mut hits = vec![term.is_empty(); n];
+        let mut file_hits: Vec<bool> = self
+            .files
+            .iter()
+            .map(|f| f.rel.to_lowercase().contains(&term))
+            .collect();
+        if self.s.search_content && !term.is_empty() {
+            // Contents are searched in parallel; files already matched by path are skipped.
+            let by_content: Vec<bool> = self
+                .files
+                .par_iter()
+                .zip(file_hits.par_iter())
+                .map(|(f, &hit)| !hit && search::contains_ignore_ascii_case(&f.content, needle))
+                .collect();
+            for (h, c) in file_hits.iter_mut().zip(by_content) {
+                *h |= c;
+            }
+        }
         if !term.is_empty() {
             for id in (0..n).rev() {
                 let node = &self.tree.nodes[id];
-                if node.name.to_lowercase().contains(&term)
-                    || (!node.is_dir() && node.rel.to_lowercase().contains(&term))
-                {
+                let own = match node.kind {
+                    NodeKind::File(fi) => file_hits.get(fi).copied().unwrap_or(false),
+                    NodeKind::Dir { .. } => node.name.to_lowercase().contains(&term),
+                };
+                if own {
                     hits[id] = true;
                 }
                 if hits[id]
@@ -648,6 +829,7 @@ impl RepoCrateApp {
             }
         }
         self.search_hits = hits;
+        self.search_file_hits = file_hits;
         self.rows_dirty = true;
     }
 
@@ -681,6 +863,7 @@ impl RepoCrateApp {
             include_binary_paths: self.s.include_binary_paths,
             sort: self.s.sort,
             style: self.s.output_style,
+            compress: self.s.compress,
         }
     }
 
@@ -689,13 +872,38 @@ impl RepoCrateApp {
         format::build(&selected, &self.copy_options(), &self.s.instructions)
     }
 
+    /// Count the payload's tokens off the UI thread. In compact mode the uncompressed payload
+    /// is counted too, to report what compaction saved.
     fn spawn_total_count(&self) {
-        let text = self.build_output();
+        let files: Vec<FileEntry> = self.selected_files().into_iter().cloned().collect();
+        let root = self.s.folder.clone().unwrap_or_default();
+        let instructions = self.s.instructions.clone();
+        let (include_tree, include_binary_paths, sort, style, compress) = (
+            self.s.include_tree,
+            self.s.include_binary_paths,
+            self.s.sort,
+            self.s.output_style,
+            self.s.compress,
+        );
         let generation = self.total.generation;
         let tx = self.total_tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send((generation, tokens::count(&text)));
+            let refs: Vec<&FileEntry> = files.iter().collect();
+            let count = |compress: bool| {
+                let opts = CopyOptions {
+                    root_display: &root,
+                    include_tree,
+                    include_binary_paths,
+                    sort,
+                    style,
+                    compress,
+                };
+                tokens::count(&format::build(&refs, &opts, &instructions))
+            };
+            let total = count(compress);
+            let saved = compress.then(|| count(false).saturating_sub(total));
+            let _ = tx.send((generation, total, saved));
             ctx.request_repaint();
         });
     }

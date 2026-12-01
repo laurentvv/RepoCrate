@@ -57,6 +57,8 @@ impl RepoCrateApp {
                 self.dialog = None;
             }
             self.gitignores = None;
+            // A late answer for a closed dialog is discarded.
+            self.gitignores_rx = None;
         }
     }
 
@@ -169,6 +171,32 @@ impl RepoCrateApp {
 
     // ------------------------------------------------------------ ignore patterns
 
+    /// Collect the `.gitignore` files on a background thread: the walk can take seconds on a
+    /// large repository. The result is picked up here, frame after frame.
+    fn load_gitignores(&mut self) {
+        if self.gitignores_rx.is_none() {
+            let Some(root) = self.root.clone() else {
+                self.gitignores = Some(Vec::new());
+                return;
+            };
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(ignore_rules::collect_gitignores(&root));
+                ctx.request_repaint();
+            });
+            self.gitignores_rx = Some(rx);
+        }
+        if let Some(files) = self
+            .gitignores_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.gitignores_rx = None;
+            self.gitignores = Some(files);
+        }
+    }
+
     fn ignore_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
         let p = self.palette;
         self.dialog_title(ui, icons::PROHIBIT, "Applied Ignore Patterns", close);
@@ -218,12 +246,7 @@ impl RepoCrateApp {
         let q = self.ignore_search.to_lowercase();
 
         if mode == IgnoreMode::Automatic && self.gitignores.is_none() {
-            self.gitignores = Some(
-                self.root
-                    .as_ref()
-                    .map(|r| ignore_rules::collect_gitignores(r))
-                    .unwrap_or_default(),
-            );
+            self.load_gitignores();
         }
 
         egui::ScrollArea::vertical()
@@ -256,6 +279,15 @@ impl RepoCrateApp {
                 section(ui, "Default exclusions", "Always applied", &defaults);
                 match mode {
                     IgnoreMode::Automatic => match &self.gitignores {
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().color(p.primary));
+                                ui.label(
+                                    RichText::new("Reading .gitignore files…")
+                                        .color(p.text_secondary),
+                                );
+                            });
+                        }
                         Some(files) if !files.is_empty() => {
                             for g in files {
                                 section(
