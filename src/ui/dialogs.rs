@@ -39,7 +39,7 @@ impl RepoCrateApp {
             };
             ui.set_width(w.max(320.0));
             match &dialog {
-                Dialog::Preview(fi) => self.preview_dialog(ui, *fi, h, &mut close),
+                Dialog::Preview(rel) => self.preview_dialog(ui, rel, h, &mut close),
                 Dialog::IgnorePatterns => self.ignore_dialog(ui, h, &mut close),
                 Dialog::Workspaces => self.workspaces_dialog(ui, h, &mut close),
                 Dialog::History => self.history_dialog(ui, h, &mut close),
@@ -74,12 +74,17 @@ impl RepoCrateApp {
 
     // ------------------------------------------------------------ preview
 
-    fn preview_dialog(&mut self, ui: &mut egui::Ui, fi: usize, h: f32, close: &mut bool) {
+    fn preview_dialog(&mut self, ui: &mut egui::Ui, rel: &str, h: f32, close: &mut bool) {
         let p = self.palette;
-        let Some(f) = self.files.get(fi).cloned() else {
-            ui.label("No file selected.");
+        let Some(&fi) = self.index.get(rel) else {
+            self.dialog_title(ui, icons::FILE_X, "File not available", close);
+            ui.label(
+                RichText::new(format!("{rel} is no longer in the scanned folder."))
+                    .color(p.text_secondary),
+            );
             return;
         };
+        let f = self.files[fi].clone();
         self.dialog_title(ui, super::sidebar::file_icon(&f.name), &f.name, close);
         ui.horizontal(|ui| {
             ui.label(
@@ -114,7 +119,7 @@ impl RepoCrateApp {
             });
         });
         ui.add_space(8.0);
-        let lang = language::for_path(&f.rel);
+        let lang = highlight_token(&f.rel);
         let code_theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
         Frame::new()
             .fill(p.bg_secondary)
@@ -787,6 +792,22 @@ impl RepoCrateApp {
                 }
             }
         }
+    }
+}
+
+/// Token understood by syntect's default syntax set: a file extension it knows, or a close
+/// relative (the bundled set has no TypeScript or TOML grammar).
+fn highlight_token(rel: &str) -> String {
+    let ext = std::path::Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "ts" | "tsx" | "mts" | "cts" | "jsx" | "mjs" | "cjs" => "js".into(),
+        "toml" | "cfg" | "conf" => "ini".into(),
+        "" => language::for_path(rel).into_owned(),
+        _ => ext,
     }
 }
 

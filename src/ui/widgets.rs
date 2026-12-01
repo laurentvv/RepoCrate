@@ -280,17 +280,30 @@ pub fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, id:
                 ui.label(
                     egui::RichText::new(super::icons::MAGNIFYING_GLASS).color(p.text_secondary),
                 );
-                let clear_w = if text.is_empty() { 0.0 } else { 22.0 };
-                let resp = ui.add(
+                // Fixed slots: the text field gets exactly what is left after the clear-button
+                // slot, so typing never changes the width (an overshoot makes the panel grow).
+                let slot = 20.0;
+                let edit_w = (ui.available_width() - slot - ui.spacing().item_spacing.x).max(20.0);
+                let resp = ui.add_sized(
+                    [edit_w, 20.0],
                     egui::TextEdit::singleline(text)
                         .id_salt(id)
                         .hint_text(hint)
                         .frame(egui::Frame::NONE)
-                        .desired_width(ui.available_width() - clear_w),
+                        .desired_width(f32::INFINITY),
                 );
-                if !text.is_empty()
-                    && icon_button_sized(ui, p, super::icons::X, "Clear search", 20.0, 12.0, false)
-                        .clicked()
+                if text.is_empty() {
+                    ui.allocate_exact_size(egui::vec2(slot, slot), Sense::hover());
+                } else if icon_button_sized(
+                    ui,
+                    p,
+                    super::icons::X,
+                    "Clear search",
+                    slot,
+                    12.0,
+                    false,
+                )
+                .clicked()
                 {
                     text.clear();
                 }

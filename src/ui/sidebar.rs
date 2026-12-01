@@ -114,7 +114,9 @@ impl RepoCrateApp {
                 NodeKind::Dir { .. } => self.toggle_node(id),
             },
             Some(RowAction::ToggleExpand(id)) => self.toggle_collapsed(id),
-            Some(RowAction::Preview(fi)) => self.dialog = Some(Dialog::Preview(fi)),
+            Some(RowAction::Preview(fi)) => {
+                self.dialog = Some(Dialog::Preview(self.files[fi].rel.clone()))
+            }
             None => {}
         }
     }
@@ -167,6 +169,7 @@ impl RepoCrateApp {
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(inner)
+                .id_salt(("tree-row", id))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         child.spacing_mut().item_spacing.x = 5.0;

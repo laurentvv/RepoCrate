@@ -75,13 +75,15 @@ Recounting the full payload…"
                         self.s.sort.label()
                     ))
                     .width(190.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for order in SortOrder::ALL {
                             if ui
                                 .selectable_value(&mut self.s.sort, order, order.label())
-                                .changed()
+                                .clicked()
                             {
                                 self.mark_output_changed();
+                                ui.close();
                             }
                         }
                     });
@@ -197,7 +199,9 @@ Recounting the full payload…"
             });
         match action {
             Some(CardAction::Remove(fi)) => self.set_file(fi, false),
-            Some(CardAction::Preview(fi)) => self.dialog = Some(Dialog::Preview(fi)),
+            Some(CardAction::Preview(fi)) => {
+                self.dialog = Some(Dialog::Preview(self.files[fi].rel.clone()))
+            }
             Some(CardAction::Copy(fi)) => {
                 let f = &self.files[fi];
                 let text = f.content.to_string();
@@ -332,7 +336,12 @@ Recounting the full payload…"
                 vec2(24.0, 24.0),
             );
             x -= 26.0;
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            // Explicit salt: sibling children would otherwise share an id and swallow clicks.
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(r)
+                    .id_salt(("card-btn", fi, icon)),
+            );
             icon_button_sized(&mut child, &p, icon, tip, 24.0, 14.0, false).clicked()
         };
         if btn(ui, icons::X, "Remove from selection") {
@@ -424,7 +433,8 @@ Recounting the full payload…"
             ui.separator();
             ui.add_space(6.0);
 
-            // Copy bar.
+            // Copy bar: options, then the copy button (on its own row when space is short).
+            let wide = ui.available_width() >= 880.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 let mut tree = self.s.include_tree;
@@ -452,10 +462,16 @@ Recounting the full payload…"
                 egui::ComboBox::from_id_salt("output-style")
                     .selected_text(format!("{}  {}", icons::CODE, style.label()))
                     .width(170.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         for s in OutputStyle::ALL {
-                            ui.selectable_value(&mut style, s, s.label())
-                                .on_hover_text(s.description());
+                            if ui
+                                .selectable_value(&mut style, s, s.label())
+                                .on_hover_text(s.description())
+                                .clicked()
+                            {
+                                ui.close();
+                            }
                         }
                     })
                     .response
@@ -464,42 +480,57 @@ Recounting the full payload…"
                     self.s.output_style = style;
                     self.mark_output_changed();
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let n = self.selected_count();
-                    let just_copied = self
-                        .copied_at
-                        .is_some_and(|t| t.elapsed().as_secs_f32() < 2.0);
-                    if just_copied {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(200));
-                    }
-                    let label = if just_copied {
-                        format!("{}  Copied!", icons::CHECK)
-                    } else {
-                        format!("{}  Copy all selected ({n} files)", icons::COPY)
-                    };
-                    if widgets::primary_button(ui, &p, &label, n > 0, Some(260.0))
-                        .on_hover_text("Ctrl+Shift+C")
-                        .clicked()
-                    {
-                        self.copy_all();
-                    }
-                    if widgets::icon_button_sized(
-                        ui,
-                        &p,
-                        icons::CLOCK_COUNTER_CLOCKWISE,
-                        "Copy history",
-                        34.0,
-                        17.0,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.dialog = Some(Dialog::History);
-                    }
-                });
+                if wide {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.copy_buttons(ui)
+                    });
+                }
             });
+            if !wide {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.copy_buttons(ui)
+                    });
+                });
+            }
         });
+    }
+
+    fn copy_buttons(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let n = self.selected_count();
+        let just_copied = self
+            .copied_at
+            .is_some_and(|t| t.elapsed().as_secs_f32() < 2.0);
+        if just_copied {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let label = if just_copied {
+            format!("{}  Copied!", icons::CHECK)
+        } else {
+            format!("{}  Copy all selected ({n} files)", icons::COPY)
+        };
+        if widgets::primary_button(ui, &p, &label, n > 0, Some(260.0))
+            .on_hover_text("Ctrl+Shift+C")
+            .clicked()
+        {
+            self.copy_all();
+        }
+        if widgets::icon_button_sized(
+            ui,
+            &p,
+            icons::CLOCK_COUNTER_CLOCKWISE,
+            "Copy history",
+            34.0,
+            17.0,
+            false,
+        )
+        .clicked()
+        {
+            self.dialog = Some(Dialog::History);
+        }
     }
 
     fn task_combo(&mut self, ui: &mut egui::Ui) {
@@ -514,6 +545,7 @@ Recounting the full payload…"
         egui::ComboBox::from_id_salt("task")
             .selected_text(current)
             .width(150.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Default types")
@@ -537,6 +569,7 @@ Recounting the full payload…"
                     };
                     if r.clicked() {
                         chosen = Some(t.clone());
+                        ui.close();
                     }
                 }
             });
@@ -562,12 +595,16 @@ Recounting the full payload…"
                 .selected_text(label)
                 .width(300.0)
                 .height(420.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
-                    ui.add(
+                    let search = ui.add(
                         egui::TextEdit::singleline(&mut self.model_search)
                             .hint_text("Search models…")
                             .desired_width(f32::INFINITY),
                     );
+                    if !search.has_focus() && !ui.ctx().memory(|m| m.focused().is_some()) {
+                        search.request_focus();
+                    }
                     let q = self.model_search.to_lowercase();
                     let mut any = false;
                     for m in &self.models {
@@ -592,6 +629,7 @@ Recounting the full payload…"
                             .clicked()
                         {
                             picked = Some(m.id.clone());
+                            ui.close();
                         }
                     }
                     if !any {

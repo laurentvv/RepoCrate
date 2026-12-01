@@ -20,13 +20,16 @@ use crate::ui::widgets::Check;
 /// Which dialog is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    Preview(usize),
+    /// Keyed by relative path: file indices change on every rescan.
+    Preview(String),
     IgnorePatterns,
     Workspaces,
     History,
     HistoryDetail(usize),
     CustomTasks,
-    ConfirmUseFolder { workspace: String },
+    ConfirmUseFolder {
+        workspace: String,
+    },
 }
 
 pub struct Toast {

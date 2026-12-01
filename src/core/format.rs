@@ -1,4 +1,5 @@
-//! Clipboard output, byte-compatible with PasteMax `contentFormatUtils.ts`.
+//! Clipboard output: the Structured XML style and the PasteMax-compatible style
+//! (byte-identical to PasteMax `contentFormatUtils.ts`).
 
 use std::collections::BTreeMap;
 
