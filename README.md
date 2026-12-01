@@ -37,8 +37,8 @@ blow past the context window, or lose the folder structure. RepoCrate fixes that
   typical repository in a fraction of a second, without Node.js or a bundled browser.
 
 RepoCrate is a ground-up Rust port of [PasteMax](https://github.com/kleneway/pastemax) (Electron/React,
-no longer maintained). It keeps PasteMax's workflow and its exact output format as an option, and adds a
-modern structured format, content-based binary detection, incremental rescans and a redesigned UI.
+no longer maintained). It keeps PasteMax's workflow and its exact output format as an option. See
+[RepoCrate vs PasteMax](#repocrate-vs-pastemax) for what changed.
 
 ## Screenshots
 
@@ -50,6 +50,36 @@ modern structured format, content-based binary detection, incremental rescans an
   <img src="docs/images/screenshot-preview.png" alt="File preview with syntax highlighting" width="85%">
   <br><sub>Preview any file with syntax highlighting before adding it to the selection.</sub>
 </p>
+
+## RepoCrate vs PasteMax
+
+RepoCrate keeps everything that made PasteMax useful: the file tree, token counts, task presets,
+workspaces, copy history, the OpenRouter model list and the exact PasteMax output. Here is what is
+different, checked against PasteMax's own source code.
+
+| | PasteMax | RepoCrate |
+|---|---|---|
+| **Runtime** | Electron (bundled Chromium + Node.js), React UI | Native Rust executable, egui UI, no web runtime |
+| **Output format** | `File: path` blocks in `<file_contents>`, instructions at the end | **Structured XML** by default: one `<document>` per file with its `<source>`, task recalled at the top, full instructions at the end. The **PasteMax** format is still one click away, byte for byte |
+| **Ignore rules** | `.gitignore` files, rewritten into prefixed patterns | The [`ignore`](https://crates.io/crates/ignore) crate (ripgrep's engine): nested `.gitignore`, plus `.ignore` and `.git/info/exclude` |
+| **Changing the ignore mode** | Reloads the whole window | Rescans in place, keeping your selection |
+| **Binary detection** | File extension only | Extension **and** content sniffing, so unknown binary formats never end up in the prompt |
+| **Rescans** | File cache cleared on every reload | Unchanged files (same size and mtime) are reused, only modified files are re-read |
+| **File preview** | Plain text | Syntax highlighting, copy, add/remove from selection |
+| **Remembered between sessions** | One global selection; instructions and "include file tree" are reset | Selection and folded folders **per repository**, instructions, task, output style, model and toggles |
+| **Model list offline** | Cached for 1 hour, then an error and no context gauge | Last cached list whatever its age, then generic 32K–1M context sizes, so the gauge keeps working |
+| **Opening a folder** | Folder picker | Folder picker, recent folders, **drag & drop**, or `repocrate <folder>` from any terminal (the MSI adds it to `PATH`) |
+| **Keyboard** | <kbd>Esc</kbd> to cancel a scan | <kbd>Ctrl</kbd>+<kbd>O</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>F5</kbd>, <kbd>Esc</kbd> |
+| **Sorting** | Tokens or name | Tokens, name or path |
+| **Status** | Unmaintained | Actively developed |
+
+**Measured footprint** (Windows 11, release build, one repository loaded): the window opens in about
+0.35 s and the process uses about 155 MB of RAM.
+The executable is 17.4 MB and the installer 6.4 MB.
+
+**Where PasteMax is still ahead:** it ships prebuilt macOS (`.dmg`) and Linux (AppImage, `.deb`, `.rpm`)
+packages and checks for updates. RepoCrate currently publishes Windows builds only (macOS and Linux build
+from source) and has no update checker yet.
 
 ## Features
 
