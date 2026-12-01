@@ -1,0 +1,11 @@
+//! UI-independent logic: scanning, ignore rules, tokens, tree, output format.
+
+pub mod format;
+pub mod ignore_rules;
+pub mod language;
+pub mod models;
+pub mod scan;
+pub mod tasks;
+pub mod tokens;
+pub mod tree;
+pub mod watcher;

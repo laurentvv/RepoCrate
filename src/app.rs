@@ -1,0 +1,872 @@
+//! Application state and the non-visual half of the app (scans, selection, copy).
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use repocrate::core::format::{self, CopyOptions};
+use repocrate::core::models::{self, ModelInfo};
+use repocrate::core::scan::{self, FileEntry, ScanEvent, ScanHandle, ScanRequest};
+use repocrate::core::tasks::{self, TaskType};
+use repocrate::core::tokens;
+use repocrate::core::tree::{FileTree, NodeId, NodeKind};
+use repocrate::core::watcher::{ChangeBatch, FolderWatcher};
+
+use crate::settings::{self, HistoryEntry, Settings, ThemeChoice};
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets::Check;
+
+/// Which dialog is open.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dialog {
+    /// Keyed by relative path: file indices change on every rescan.
+    Preview(String),
+    IgnorePatterns,
+    Workspaces,
+    History,
+    HistoryDetail(usize),
+    CustomTasks,
+    ConfirmUseFolder {
+        workspace: String,
+    },
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+pub struct ScanState {
+    pub handle: ScanHandle,
+    pub progress: (usize, usize),
+    pub refresh: bool,
+}
+
+/// Debounced computation of the exact token count of the clipboard payload.
+pub struct TotalTokens {
+    pub generation: u64,
+    pub value: Option<usize>,
+    pub dirty_since: Option<Instant>,
+}
+
+pub struct RepoCrateApp {
+    pub s: Settings,
+    pub palette: Palette,
+
+    // Folder data.
+    pub root: Option<PathBuf>,
+    pub files: Vec<FileEntry>,
+    pub index: HashMap<String, usize>,
+    pub tree: FileTree,
+    pub selected: Vec<bool>,
+    pub collapsed: BTreeSet<String>,
+    /// (selectable, selected) per tree node.
+    pub counts: Vec<(usize, usize)>,
+    /// Flattened visible rows of the tree.
+    pub rows: Vec<NodeId>,
+    pub rows_dirty: bool,
+    pub search: String,
+    pub search_applied: String,
+    /// Nodes matching the search (or with matching descendants).
+    pub search_hits: Vec<bool>,
+    pub card_filter: String,
+
+    pub scan: Option<ScanState>,
+    scan_tx: Sender<ScanEvent>,
+    scan_rx: Receiver<ScanEvent>,
+    watcher: Option<FolderWatcher>,
+    watch_tx: Sender<ChangeBatch>,
+    watch_rx: Receiver<ChangeBatch>,
+    pub pending_reload: Option<Instant>,
+    pub last_scan_ms: Option<u128>,
+    pub error: Option<String>,
+
+    // Models.
+    pub models: Vec<ModelInfo>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    models_rx: Receiver<Result<Vec<ModelInfo>, String>>,
+    models_tx: Sender<Result<Vec<ModelInfo>, String>>,
+    pub model_search: String,
+
+    // Totals.
+    pub total: TotalTokens,
+    total_tx: Sender<(u64, usize)>,
+    total_rx: Receiver<(u64, usize)>,
+
+    pub dialog: Option<Dialog>,
+    pub toast: Option<Toast>,
+    pub copied_at: Option<Instant>,
+    pub ctx: egui::Context,
+
+    // Dialog-local state.
+    pub new_workspace_name: String,
+    pub new_ignore_pattern: String,
+    pub ignore_search: String,
+    pub ignore_draft: Option<(repocrate::core::ignore_rules::IgnoreMode, Vec<String>)>,
+    pub gitignores: Option<Vec<repocrate::core::ignore_rules::GitignoreFile>>,
+    pub task_draft: TaskType,
+    pub task_editing: Option<String>,
+    pub task_error: Option<String>,
+    pub focus_search: bool,
+}
+
+impl RepoCrateApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let s: Settings = cc
+            .storage
+            .and_then(|st| eframe::get_value(st, settings::STORAGE_KEY))
+            .unwrap_or_default();
+        theme::install(&cc.egui_ctx);
+        apply_theme_choice(&cc.egui_ctx, s.theme);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+
+        let (scan_tx, scan_rx) = crossbeam_channel::unbounded();
+        let (watch_tx, watch_rx) = crossbeam_channel::unbounded();
+        let (models_tx, models_rx) = crossbeam_channel::unbounded();
+        let (total_tx, total_rx) = crossbeam_channel::unbounded();
+
+        let mut app = Self {
+            palette: Palette::for_theme(cc.egui_ctx.theme()),
+            s,
+            root: None,
+            files: Vec::new(),
+            index: HashMap::new(),
+            tree: FileTree::default(),
+            selected: Vec::new(),
+            collapsed: BTreeSet::new(),
+            counts: Vec::new(),
+            rows: Vec::new(),
+            rows_dirty: true,
+            search: String::new(),
+            search_applied: String::new(),
+            search_hits: Vec::new(),
+            card_filter: String::new(),
+            scan: None,
+            scan_tx,
+            scan_rx,
+            watcher: None,
+            watch_tx,
+            watch_rx,
+            pending_reload: None,
+            last_scan_ms: None,
+            error: None,
+            models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            models_rx,
+            models_tx,
+            model_search: String::new(),
+            total: TotalTokens {
+                generation: 0,
+                value: Some(0),
+                dirty_since: None,
+            },
+            total_tx,
+            total_rx,
+            dialog: None,
+            toast: None,
+            copied_at: None,
+            ctx: cc.egui_ctx.clone(),
+            new_workspace_name: String::new(),
+            new_ignore_pattern: String::new(),
+            ignore_search: String::new(),
+            ignore_draft: None,
+            gitignores: None,
+            task_draft: empty_task(),
+            task_editing: None,
+            task_error: None,
+            focus_search: false,
+        };
+        app.load_models(false);
+        // A folder given on the command line wins over the last opened one.
+        let cli = std::env::args_os()
+            .nth(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let last = app
+            .s
+            .folder
+            .clone()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        if let Some(folder) = cli.or(last) {
+            app.open_folder(folder);
+        }
+        app
+    }
+
+    // ---------------------------------------------------------------- folder & scan
+
+    pub fn pick_folder(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Select a folder to import");
+        if let Some(root) = &self.root {
+            dialog = dialog.set_directory(root);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.s.current_workspace = None;
+            self.open_folder(folder);
+        }
+    }
+
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.save_selection();
+        let key = folder.to_string_lossy().into_owned();
+        self.s.folder = Some(key.clone());
+        self.s.remember_folder(&key);
+        self.collapsed = self.s.collapsed.get(&key).cloned().unwrap_or_default();
+        self.root = Some(folder);
+        self.files.clear();
+        self.index.clear();
+        self.tree = FileTree::default();
+        self.selected.clear();
+        self.gitignores = None;
+        self.search.clear();
+        self.watcher = None;
+        self.start_scan(false);
+    }
+
+    pub fn refresh(&mut self) {
+        if self.root.is_some() {
+            self.save_selection();
+            self.gitignores = None;
+            self.start_scan(true);
+        }
+    }
+
+    fn start_scan(&mut self, refresh: bool) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(prev) = self.scan.take() {
+            prev.handle.cancel();
+        }
+        // Drain stale events from a cancelled scan.
+        while self.scan_rx.try_recv().is_ok() {}
+        self.error = None;
+        let previous: HashMap<String, FileEntry> = if refresh {
+            self.files
+                .iter()
+                .map(|f| (f.rel.clone(), f.clone()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let req = ScanRequest {
+            root,
+            mode: self.s.ignore_mode,
+            custom_ignores: self.s.custom_ignores.clone(),
+        };
+        let ctx = self.ctx.clone();
+        let handle = scan::start(req, previous, self.scan_tx.clone(), move || {
+            ctx.request_repaint()
+        });
+        self.scan = Some(ScanState {
+            handle,
+            progress: (0, 0),
+            refresh,
+        });
+    }
+
+    pub fn cancel_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            scan.handle.cancel();
+            self.notify("Directory loading cancelled", false);
+        }
+    }
+
+    fn on_scan_done(&mut self, files: Vec<FileEntry>, elapsed_ms: u128) {
+        let refresh = self.scan.as_ref().is_some_and(|s| s.refresh);
+        self.scan = None;
+        self.last_scan_ms = Some(elapsed_ms);
+        let key = self.s.folder.clone().unwrap_or_default();
+        let saved = self.s.selections.get(&key).cloned();
+
+        self.index = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.rel.clone(), i))
+            .collect();
+        self.tree = FileTree::build(&files);
+        self.files = files;
+        self.selected = vec![false; self.files.len()];
+        match saved {
+            // Keep the previous selection for files that still exist.
+            Some(sel) => {
+                for rel in sel {
+                    if let Some(&i) = self.index.get(&rel)
+                        && self.selectable(i)
+                    {
+                        self.selected[i] = true;
+                    }
+                }
+            }
+            // First visit: select every usable file, as PasteMax does.
+            None => {
+                for i in 0..self.files.len() {
+                    self.selected[i] = self.selectable(i);
+                }
+            }
+        }
+        self.search_applied = String::from("\u{0}"); // force a search refresh
+        self.rows_dirty = true;
+        self.mark_selection_changed();
+        if !refresh {
+            self.notify(&format!("Found {} files", self.files.len()), false);
+        }
+        self.start_watcher();
+    }
+
+    fn start_watcher(&mut self) {
+        self.watcher = None;
+        if !self.s.auto_reload {
+            return;
+        }
+        let Some(root) = &self.root else { return };
+        let ctx = self.ctx.clone();
+        match FolderWatcher::start(
+            root,
+            Duration::from_millis(500),
+            self.watch_tx.clone(),
+            move || ctx.request_repaint(),
+        ) {
+            Ok(w) => self.watcher = Some(w),
+            Err(e) => self.notify(&format!("File watcher unavailable: {e}"), true),
+        }
+    }
+
+    pub fn set_auto_reload(&mut self, on: bool) {
+        self.s.auto_reload = on;
+        if on {
+            self.start_watcher();
+        } else {
+            self.watcher = None;
+        }
+    }
+
+    /// Poll background channels. Called once per frame.
+    pub fn pump(&mut self) {
+        while let Ok(ev) = self.scan_rx.try_recv() {
+            match ev {
+                ScanEvent::Progress { dirs, files } => {
+                    if let Some(s) = &mut self.scan {
+                        s.progress = (dirs, files);
+                    }
+                }
+                ScanEvent::Done { files, elapsed_ms } => {
+                    if self.scan.is_some() {
+                        self.on_scan_done(files, elapsed_ms);
+                    }
+                }
+                ScanEvent::Cancelled => {}
+                ScanEvent::Failed(e) => {
+                    self.scan = None;
+                    self.error = Some(e);
+                }
+            }
+        }
+        while let Ok(batch) = self.watch_rx.try_recv() {
+            if !batch.paths.is_empty() {
+                self.pending_reload = Some(Instant::now());
+            }
+        }
+        if let Some(t) = self.pending_reload {
+            if self.scan.is_none() && t.elapsed() >= Duration::from_millis(300) {
+                self.pending_reload = None;
+                self.refresh();
+            } else {
+                self.ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        while let Ok(res) = self.models_rx.try_recv() {
+            self.models_loading = false;
+            match res {
+                Ok(m) => {
+                    self.models = m;
+                    self.models_error = None;
+                }
+                Err(e) => {
+                    self.models_error = Some(e);
+                    if self.models.is_empty() {
+                        self.models = models::load_cached(true).unwrap_or_else(models::fallback);
+                    }
+                }
+            }
+            if self
+                .s
+                .model
+                .as_ref()
+                .is_none_or(|id| !self.models.iter().any(|m| &m.id == id))
+            {
+                self.s.model = default_model(&self.models);
+            }
+        }
+        while let Ok((generation, value)) = self.total_rx.try_recv() {
+            if generation == self.total.generation {
+                self.total.value = Some(value);
+            }
+        }
+        if let Some(since) = self.total.dirty_since {
+            if since.elapsed() >= Duration::from_millis(250) {
+                self.total.dirty_since = None;
+                self.spawn_total_count();
+            } else {
+                self.ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
+        if self.search != self.search_applied {
+            self.apply_search();
+        }
+        if self.rows_dirty {
+            self.rebuild_rows();
+        }
+    }
+
+    // ---------------------------------------------------------------- models
+
+    pub fn load_models(&mut self, force: bool) {
+        if !force && let Some(cached) = models::load_cached(false) {
+            self.models = cached;
+            if self.s.model.is_none() {
+                self.s.model = default_model(&self.models);
+            }
+            return;
+        }
+        if self.models_loading {
+            return;
+        }
+        self.models_loading = true;
+        let tx = self.models_tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(models::fetch().map_err(|e| format!("Failed to load models: {e}")));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn current_model(&self) -> Option<&ModelInfo> {
+        let id = self.s.model.as_ref()?;
+        self.models.iter().find(|m| &m.id == id)
+    }
+
+    // ---------------------------------------------------------------- selection
+
+    pub fn selectable(&self, i: usize) -> bool {
+        let f = &self.files[i];
+        f.skipped.is_none() && (self.s.include_binary_paths || !f.is_binary)
+    }
+
+    pub fn toggle_file(&mut self, i: usize) {
+        if self.selectable(i) || self.selected[i] {
+            self.selected[i] = !self.selected[i];
+            self.mark_selection_changed();
+        }
+    }
+
+    pub fn set_file(&mut self, i: usize, on: bool) {
+        if self.selected[i] != on && (!on || self.selectable(i)) {
+            self.selected[i] = on;
+            self.mark_selection_changed();
+        }
+    }
+
+    pub fn toggle_node(&mut self, id: NodeId) {
+        let (selectable, selected) = self.counts.get(id).copied().unwrap_or((0, 0));
+        let on = selected < selectable;
+        let mut list = Vec::new();
+        self.tree.files_under(id, &mut list);
+        for i in list {
+            if self.selectable(i) {
+                self.selected[i] = on;
+            } else if !on {
+                self.selected[i] = false;
+            }
+        }
+        self.mark_selection_changed();
+    }
+
+    pub fn node_check(&self, id: NodeId) -> (Check, bool) {
+        let (selectable, selected) = self.counts.get(id).copied().unwrap_or((0, 0));
+        let state = if selectable == 0 || selected == 0 {
+            Check::Off
+        } else if selected >= selectable {
+            Check::On
+        } else {
+            Check::Partial
+        };
+        (state, selectable > 0)
+    }
+
+    /// Select (or deselect) every file visible with the current search.
+    pub fn select_visible(&mut self, on: bool) {
+        let filtering = !self.search.trim().is_empty();
+        for i in 0..self.files.len() {
+            if filtering && !self.file_matches_search(i) {
+                continue;
+            }
+            if on {
+                if self.selectable(i) {
+                    self.selected[i] = true;
+                }
+            } else {
+                self.selected[i] = false;
+            }
+        }
+        self.mark_selection_changed();
+    }
+
+    pub fn set_include_binary(&mut self, on: bool) {
+        self.s.include_binary_paths = on;
+        for i in 0..self.files.len() {
+            if self.files[i].is_binary && self.files[i].skipped.is_none() {
+                self.selected[i] = on;
+            }
+        }
+        self.mark_selection_changed();
+    }
+
+    pub fn mark_selection_changed(&mut self) {
+        self.recount();
+        self.total.generation += 1;
+        self.total.value = None;
+        self.total.dirty_since = Some(Instant::now());
+        self.ctx.request_repaint_after(Duration::from_millis(260));
+    }
+
+    pub fn mark_output_changed(&mut self) {
+        self.mark_selection_changed();
+    }
+
+    fn recount(&mut self) {
+        let n = self.tree.nodes.len();
+        let mut counts = vec![(0usize, 0usize); n];
+        // Nodes are created parent-before-child, so a reverse pass aggregates bottom-up.
+        for id in (0..n).rev() {
+            if let NodeKind::File(fi) = self.tree.nodes[id].kind {
+                let sel = self.selectable(fi);
+                counts[id] = (usize::from(sel), usize::from(sel && self.selected[fi]));
+            }
+            if let Some(parent) = self.tree.nodes[id].parent {
+                counts[parent].0 += counts[id].0;
+                counts[parent].1 += counts[id].1;
+            }
+        }
+        self.counts = counts;
+    }
+
+    fn save_selection(&mut self) {
+        let Some(key) = self.s.folder.clone() else {
+            return;
+        };
+        if self.files.is_empty() {
+            return;
+        }
+        let sel: BTreeSet<String> = self
+            .files
+            .iter()
+            .zip(&self.selected)
+            .filter(|(_, s)| **s)
+            .map(|(f, _)| f.rel.clone())
+            .collect();
+        self.s.selections.insert(key.clone(), sel);
+        self.s.collapsed.insert(key, self.collapsed.clone());
+    }
+
+    pub fn selected_files(&self) -> Vec<&FileEntry> {
+        self.files
+            .iter()
+            .zip(&self.selected)
+            .filter(|(_, s)| **s)
+            .map(|(f, _)| f)
+            .collect()
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected.iter().filter(|s| **s).count()
+    }
+
+    pub fn selected_file_tokens(&self) -> usize {
+        self.files
+            .iter()
+            .zip(&self.selected)
+            .filter(|(_, s)| **s)
+            .map(|(f, _)| f.tokens)
+            .sum()
+    }
+
+    // ---------------------------------------------------------------- tree view
+
+    pub fn toggle_collapsed(&mut self, id: NodeId) {
+        let rel = self.tree.nodes[id].rel.clone();
+        if !self.collapsed.remove(&rel) {
+            self.collapsed.insert(rel);
+        }
+        self.rows_dirty = true;
+    }
+
+    pub fn is_expanded(&self, id: NodeId) -> bool {
+        !self.collapsed.contains(&self.tree.nodes[id].rel)
+    }
+
+    pub fn expand_all(&mut self, expand: bool) {
+        self.collapsed.clear();
+        if !expand {
+            self.collapsed
+                .extend(self.tree.dir_paths().map(str::to_string));
+        }
+        self.rows_dirty = true;
+    }
+
+    fn file_matches_search(&self, i: usize) -> bool {
+        let term = self.search.trim().to_lowercase();
+        term.is_empty() || self.files[i].rel.to_lowercase().contains(&term)
+    }
+
+    fn apply_search(&mut self) {
+        self.search_applied = self.search.clone();
+        let term = self.search.trim().to_lowercase();
+        let n = self.tree.nodes.len();
+        let mut hits = vec![term.is_empty(); n];
+        if !term.is_empty() {
+            for id in (0..n).rev() {
+                let node = &self.tree.nodes[id];
+                if node.name.to_lowercase().contains(&term)
+                    || (!node.is_dir() && node.rel.to_lowercase().contains(&term))
+                {
+                    hits[id] = true;
+                }
+                if hits[id]
+                    && let Some(p) = node.parent
+                {
+                    hits[p] = true;
+                }
+            }
+        }
+        self.search_hits = hits;
+        self.rows_dirty = true;
+    }
+
+    fn rebuild_rows(&mut self) {
+        self.rows_dirty = false;
+        self.rows.clear();
+        if self.tree.nodes.is_empty() {
+            return;
+        }
+        let searching = !self.search.trim().is_empty();
+        let mut stack: Vec<NodeId> = self.tree.root().children().iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            if searching && !self.search_hits.get(id).copied().unwrap_or(true) {
+                continue;
+            }
+            self.rows.push(id);
+            let node = &self.tree.nodes[id];
+            // While searching, matching folders are always open.
+            if node.is_dir() && (searching || self.is_expanded(id)) {
+                stack.extend(node.children().iter().rev().copied());
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- output
+
+    fn copy_options(&self) -> CopyOptions<'_> {
+        CopyOptions {
+            root_display: self.s.folder.as_deref().unwrap_or(""),
+            include_tree: self.s.include_tree,
+            include_binary_paths: self.s.include_binary_paths,
+            sort: self.s.sort,
+            style: self.s.output_style,
+        }
+    }
+
+    pub fn build_output(&self) -> String {
+        let selected = self.selected_files();
+        format::build(&selected, &self.copy_options(), &self.s.instructions)
+    }
+
+    fn spawn_total_count(&self) {
+        let text = self.build_output();
+        let generation = self.total.generation;
+        let tx = self.total_tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((generation, tokens::count(&text)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Best available total: exact when computed, else the file-token sum.
+    pub fn total_tokens(&self) -> (usize, bool) {
+        match self.total.value {
+            Some(v) => (v, true),
+            None => (
+                self.selected_file_tokens() + tokens::count(&self.s.instructions),
+                false,
+            ),
+        }
+    }
+
+    pub fn copy_all(&mut self) {
+        let n = self.selected_count();
+        if n == 0 {
+            return;
+        }
+        let text = self.build_output();
+        let tokens = self.total_tokens().0;
+        self.ctx.copy_text(text.clone());
+        self.s.push_history(HistoryEntry {
+            content: text,
+            timestamp: settings::now_secs(),
+            label: format!("{n} files"),
+            folder: self.s.folder.clone(),
+            tokens,
+        });
+        self.copied_at = Some(Instant::now());
+        self.notify("Copied to clipboard!", false);
+    }
+
+    pub fn copy_text(&mut self, text: String, what: &str) {
+        self.ctx.copy_text(text);
+        self.notify(&format!("{what} copied to clipboard"), false);
+    }
+
+    pub fn notify(&mut self, text: &str, error: bool) {
+        self.toast = Some(Toast {
+            text: text.to_string(),
+            error,
+            at: Instant::now(),
+        });
+        self.ctx.request_repaint();
+    }
+
+    // ---------------------------------------------------------------- tasks
+
+    pub fn all_tasks(&self) -> Vec<TaskType> {
+        let mut v = tasks::defaults();
+        v.extend(self.s.custom_tasks.iter().cloned());
+        v
+    }
+
+    pub fn select_task(&mut self, task: &TaskType) {
+        self.s.task_type = task.id.clone();
+        self.s.instructions = task.prompt.clone();
+        self.mark_output_changed();
+    }
+
+    // ---------------------------------------------------------------- ignore settings
+
+    pub fn apply_ignore_settings(
+        &mut self,
+        mode: repocrate::core::ignore_rules::IgnoreMode,
+        custom: Vec<String>,
+    ) {
+        let changed = mode != self.s.ignore_mode || custom != self.s.custom_ignores;
+        self.s.ignore_mode = mode;
+        self.s.custom_ignores = custom;
+        if changed {
+            self.notify("Applying ignore mode…", false);
+            self.refresh();
+        }
+    }
+
+    // ---------------------------------------------------------------- theme
+
+    pub fn set_theme(&mut self, choice: ThemeChoice) {
+        self.s.theme = choice;
+        apply_theme_choice(&self.ctx, choice);
+    }
+}
+
+/// Preferred default: the largest-context Anthropic model, else the largest context overall.
+fn default_model(list: &[ModelInfo]) -> Option<String> {
+    list.iter()
+        .filter(|m| m.id.starts_with("anthropic/"))
+        .max_by_key(|m| m.context_length)
+        .or_else(|| list.iter().max_by_key(|m| m.context_length))
+        .map(|m| m.id.clone())
+}
+
+pub fn empty_task() -> TaskType {
+    TaskType {
+        id: String::new(),
+        label: String::new(),
+        description: String::new(),
+        prompt: String::new(),
+    }
+}
+
+fn apply_theme_choice(ctx: &egui::Context, choice: ThemeChoice) {
+    ctx.set_theme(match choice {
+        ThemeChoice::System => egui::ThemePreference::System,
+        ThemeChoice::Light => egui::ThemePreference::Light,
+        ThemeChoice::Dark => egui::ThemePreference::Dark,
+    });
+}
+
+impl eframe::App for RepoCrateApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.palette = Palette::for_theme(ui.ctx().theme());
+        self.pump();
+        self.handle_shortcuts(ui.ctx());
+        self.handle_dropped_files(ui.ctx());
+        self.draw(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.save_selection();
+        eframe::set_value(storage, settings::STORAGE_KEY, &self.s);
+    }
+
+    fn auto_save_interval(&self) -> Duration {
+        Duration::from_secs(15)
+    }
+}
+
+impl RepoCrateApp {
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let open = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+        let copy = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+        let find = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+        let refresh = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
+        if ctx.input_mut(|i| i.consume_shortcut(&open)) {
+            self.pick_folder();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&copy)) {
+            self.copy_all();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&find)) {
+            self.focus_search = true;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&refresh)) {
+            self.refresh();
+        }
+        if self.scan.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.cancel_scan();
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            let folder = if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent().map(PathBuf::from)
+            };
+            if let Some(folder) = folder {
+                self.s.current_workspace = None;
+                self.open_folder(folder);
+            }
+        }
+    }
+}
