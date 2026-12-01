@@ -571,10 +571,27 @@ impl RepoCrateApp {
     fn history_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
         let p = self.palette;
         self.dialog_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Copy History", close);
+        let mut keep = self.s.keep_history;
+        if widgets::toggle(
+            ui,
+            &p,
+            &mut keep,
+            "Keep copy history",
+            "Copied payloads are stored in plain text in the settings file (last 20, up to 1 MB each). \
+             Turning this off erases them.",
+        ) {
+            self.s.set_keep_history(keep);
+        }
+        ui.add_space(6.0);
         if self.s.history.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No copy history available").color(p.text_secondary))
+                let msg = if self.s.keep_history {
+                    "No copy history available"
+                } else {
+                    "Copy history is off: nothing is stored"
+                };
+                ui.label(RichText::new(msg).color(p.text_secondary))
             });
             ui.add_space(20.0);
             return;
@@ -604,7 +621,12 @@ impl RepoCrateApp {
                                     p.bg_tertiary,
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_button(ui, &p, icons::COPY, "Copy to clipboard")
+                                    let enabled = !e.content_dropped;
+                                    if ui
+                                        .add_enabled_ui(enabled, |ui| {
+                                            icon_button(ui, &p, icons::COPY, "Copy to clipboard")
+                                        })
+                                        .inner
                                         .clicked()
                                     {
                                         copy = Some(i);
@@ -619,13 +641,17 @@ impl RepoCrateApp {
                                         .color(p.text_secondary),
                                 );
                             }
-                            let preview: String = e
-                                .content
-                                .lines()
-                                .filter(|l| !l.starts_with('<'))
-                                .take(2)
-                                .collect::<Vec<_>>()
-                                .join("  ");
+                            let preview: String = if e.content_dropped {
+                                "Too large to keep (over 1 MB): only these details were saved."
+                                    .to_string()
+                            } else {
+                                e.content
+                                    .lines()
+                                    .filter(|l| !l.starts_with('<'))
+                                    .take(2)
+                                    .collect::<Vec<_>>()
+                                    .join("  ")
+                            };
                             let preview: String = preview.chars().take(110).collect();
                             ui.add(
                                 egui::Label::new(
@@ -673,7 +699,12 @@ impl RepoCrateApp {
                 .color(p.text_secondary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy to clipboard")
+                let copyable = !e.content_dropped;
+                if ui
+                    .add_enabled_ui(copyable, |ui| {
+                        widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy to clipboard")
+                    })
+                    .inner
                     .clicked()
                 {
                     self.copy_text(e.content.clone(), "History entry");
@@ -696,6 +727,15 @@ impl RepoCrateApp {
                     .max_height(h - 90.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if e.content_dropped {
+                            ui.label(
+                                RichText::new(
+                                    "This payload was over 1 MB, so it was not stored. \
+                                     Only its date, size and folder were kept.",
+                                )
+                                .color(p.text_secondary),
+                            );
+                        }
                         ui.add(
                             egui::Label::new(RichText::new(&e.content).monospace().size(12.0))
                                 .selectable(true),

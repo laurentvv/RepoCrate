@@ -754,6 +754,7 @@ impl RepoCrateApp {
             label: format!("{n} files"),
             folder: self.s.folder.clone(),
             tokens,
+            content_dropped: false,
         });
         self.copied_at = Some(Instant::now());
         self.notify("Copied to clipboard!", false);
