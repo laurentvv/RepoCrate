@@ -30,6 +30,7 @@ fn main() -> anyhow::Result<()> {
             serde_json::json!({
                 "rel": f.rel,
                 "binary": f.is_binary,
+                "sensitive": f.sensitive,
                 "skipped": f.skipped.is_some(),
                 "tokens": f.tokens,
             })

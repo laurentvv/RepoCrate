@@ -110,6 +110,25 @@ these repositories.
 - **Cost of the structured format.** One XML `<document>` per file adds 0.06–0.4 % tokens compared with the
   PasteMax layout for the same files.
 
+### Security
+
+RepoCrate went through a security audit (dependencies, data handling, injections, packaging) and the
+findings were fixed. Each PasteMax cell below was checked against its source code, and the secret-file row
+was reproduced with both scanners on a test repository.
+
+| | PasteMax | RepoCrate |
+|---|---|---|
+| **Secret files** (`.env`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`, `.ssh/`, `.aws/`…) not listed in `.gitignore` | Selected on first open and copied into the prompt | Flagged **Sensitive**, never selected automatically, confirmation before copying them |
+| **Copy history** | Last 20 full payloads kept in plain text, no size limit, cannot be turned off | 1 MB per entry, 5 MB in total, can be turned off (which erases it) |
+| **File names in the output** | Written verbatim: a crafted name can forge lines such as `<user_instructions>` | XML-escaped, control characters neutralised (structured format) |
+| **Paths sent to the model** | Absolute, revealing local folder names | Relative to the repository (structured format) |
+| **Binary detection** | Extension only: binary data can reach the prompt as text | Extension and content |
+| **Model-list request** | No timeout | HTTPS only, 20 s timeout, at most 3 redirects |
+| **Large file preview** | Whole file rendered | Truncated at 400 KB, so a crafted file cannot freeze the window |
+| **Vulnerability reporting** | No policy | [`SECURITY.md`](SECURITY.md) with private reporting |
+
+Dependency check: the 451 crates in `Cargo.lock` have no known vulnerability in the OSV database.
+
 ### Feature differences
 
 | | PasteMax | RepoCrate |
@@ -150,7 +169,14 @@ from source) and has no update checker yet.
 - Context gauge for the selected model, with warnings at 75 %, 90 % and over the limit.
 - Two output styles (see below), optional file map, optional list of binary files.
 - Task presets (*Feature*, *Refactor*, *Question*, *Debug*) and your own custom presets fill in the instructions.
-- Copy history of the last 20 payloads.
+- Copy history of the last 20 payloads (bounded in size, can be turned off).
+
+**Safety**
+- Files that usually hold secrets (`.env`, keys, certificates, `.npmrc`, `.ssh/`, `.aws/`…) are flagged
+  **Sensitive**, never selected automatically, and copying them asks for confirmation.
+- File names are XML-escaped in the structured output, so a crafted name cannot inject markup.
+- Large files are previewed truncated; the model-list request uses HTTPS only, with a timeout.
+- See [`SECURITY.md`](SECURITY.md) to report a vulnerability.
 
 **Workflow**
 - Live reload: a debounced file watcher rescans on change and re-reads only modified files.
@@ -261,8 +287,9 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 ## Privacy
 
 RepoCrate is offline-first. Your files never leave your machine: the only network request downloads the
-public model list from `openrouter.ai/api/v1/models` (cached for one hour, with an offline fallback).
-Settings are stored locally in the OS-standard application data directory.
+public model list from `openrouter.ai/api/v1/models` over HTTPS (cached for one hour, with an offline
+fallback); it sends no file, path or selection. Settings are stored locally in the OS-standard application
+data directory, including the copy history, which can be turned off. Details in [`SECURITY.md`](SECURITY.md).
 
 ## Architecture
 
