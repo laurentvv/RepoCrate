@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 /// Language identifier for a Markdown code fence. Unknown extensions give the extension
-/// itself (as PasteMax does); files without one give `"text"`.
+/// itself (as PasteMax does) when it is a plain token (`[a-z0-9+_-]`, up to 20 characters);
+/// anything else (spaces, backticks, newlines from a crafted name) gives `"text"`.
 pub fn for_path(path: &str) -> Cow<'static, str> {
     Cow::Borrowed(match known(path) {
         Some(id) => id,
@@ -12,10 +13,19 @@ pub fn for_path(path: &str) -> Cow<'static, str> {
             return Path::new(path)
                 .extension()
                 .and_then(|e| e.to_str())
-                .map(|e| Cow::Owned(e.to_ascii_lowercase()))
+                .map(str::to_ascii_lowercase)
+                .filter(|e| is_plain_token(e))
+                .map(Cow::Owned)
                 .unwrap_or(Cow::Borrowed("text"));
         }
     })
+}
+
+fn is_plain_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 20
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '-'))
 }
 
 fn known(path: &str) -> Option<&'static str> {
@@ -137,6 +147,12 @@ mod tests {
         assert_eq!(for_path("config/settings.yml"), "yaml");
         assert_eq!(for_path("README"), "text");
         assert_eq!(for_path("img/logo.PNG"), "png");
+        // Crafted extensions cannot break the fence info string.
+        assert_eq!(for_path("a.b`c"), "text");
+        assert_eq!(for_path("a.x y"), "text");
+        assert_eq!(for_path("a.x\nrm"), "text");
+        assert_eq!(for_path("a.c++"), "cpp");
+        assert_eq!(for_path("a.my-ext_2"), "my-ext_2");
         assert_eq!(for_path(".gitignore"), "gitignore");
     }
 }
