@@ -22,6 +22,8 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
 
 - The *Applied Ignore Patterns* dialog reads `.gitignore` files in the background instead of freezing the
   window on large repositories.
+- **Uninstalling the Windows installer now also removes the app's settings folder** (`%APPDATA%\repocrate`,
+  including the copy history). A version upgrade keeps it.
 
 ### Fixed
 
