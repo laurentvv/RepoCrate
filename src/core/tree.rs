@@ -192,6 +192,7 @@ mod tests {
             tokens,
             content: Arc::from(""),
             is_binary: false,
+            sensitive: false,
             skipped: None,
         }
     }

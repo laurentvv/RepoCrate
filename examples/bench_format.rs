@@ -54,6 +54,7 @@ fn main() -> anyhow::Result<()> {
             tokens: f.tokens,
             content: Arc::from(f.content),
             is_binary: false,
+            sensitive: false,
             skipped: None,
         })
         .collect();

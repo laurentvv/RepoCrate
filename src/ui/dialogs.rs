@@ -35,6 +35,7 @@ impl RepoCrateApp {
                     (screen.width() * 0.78, screen.height() * 0.78)
                 }
                 Dialog::ConfirmUseFolder { .. } => (440.0, 0.0),
+                Dialog::ConfirmSensitiveCopy => (520.0, 0.0),
                 _ => (screen.width().min(640.0) - 40.0, screen.height() * 0.7),
             };
             ui.set_width(w.max(320.0));
@@ -48,6 +49,7 @@ impl RepoCrateApp {
                 Dialog::ConfirmUseFolder { workspace } => {
                     self.confirm_folder_dialog(ui, workspace, &mut close)
                 }
+                Dialog::ConfirmSensitiveCopy => self.confirm_sensitive_dialog(ui, &mut close),
             }
         });
         if resp.should_close() || close {
@@ -522,6 +524,48 @@ impl RepoCrateApp {
         });
     }
 
+    // ------------------------------------------------------------ sensitive copy
+
+    fn confirm_sensitive_dialog(&mut self, ui: &mut egui::Ui, close: &mut bool) {
+        let p = self.palette;
+        let sensitive = self.selected_sensitive();
+        if sensitive.is_empty() {
+            *close = true;
+            return;
+        }
+        self.dialog_title(ui, icons::WARNING, "Sensitive files selected", close);
+        ui.label(format!(
+            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be pasted into the prompt.",
+            sensitive.len()
+        ));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .show(ui, |ui| {
+                for &i in &sensitive {
+                    ui.label(RichText::new(&self.files[i].rel).monospace().color(p.error));
+                }
+            });
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::secondary_button(ui, &p, Some(icons::WARNING), "Copy anyway").clicked() {
+                *close = true;
+                self.copy_all_confirmed();
+            }
+            if widgets::primary_button(ui, &p, "Deselect them and copy", true, None).clicked() {
+                for i in sensitive {
+                    self.selected[i] = false;
+                }
+                self.mark_selection_changed();
+                *close = true;
+                self.copy_all_confirmed();
+            }
+            if widgets::secondary_button(ui, &p, None, "Cancel").clicked() {
+                *close = true;
+            }
+        });
+    }
+
     // ------------------------------------------------------------ history
 
     fn history_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
@@ -820,5 +864,6 @@ fn dialog_key(d: &Dialog) -> &'static str {
         Dialog::HistoryDetail(_) => "history-detail",
         Dialog::CustomTasks => "tasks",
         Dialog::ConfirmUseFolder { .. } => "confirm",
+        Dialog::ConfirmSensitiveCopy => "confirm-sensitive",
     }
 }

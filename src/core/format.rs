@@ -380,6 +380,7 @@ mod tests {
             tokens,
             content: Arc::from(content),
             is_binary: bin,
+            sensitive: false,
             skipped: None,
         }
     }
