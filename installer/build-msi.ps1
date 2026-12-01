@@ -28,7 +28,8 @@ Remove-Item "dist\RepoCrate-$version-windows-x64.wixpdb" -ErrorAction SilentlyCo
 $sums = foreach ($name in $exeOut, $msiOut) {
     '{0} *{1}' -f (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower(), $name
 }
-[IO.File]::WriteAllLines((Join-Path $root 'dist\SHA256SUMS.txt'), [string[]]$sums)
+# LF line endings: `sha256sum -c` on Linux/macOS/Git Bash rejects CRLF.
+[IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
 
 Get-Content dist\SHA256SUMS.txt
 "wix $(wix --version) | $(rustc --version)"
