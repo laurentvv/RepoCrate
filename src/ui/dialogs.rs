@@ -133,10 +133,26 @@ impl RepoCrateApp {
                     .max_height(h - 90.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Large files are shown truncated and without highlighting, so a
+                        // multi-megabyte file cannot freeze the interface.
                         const MAX_HIGHLIGHT: usize = 400_000;
                         if f.content.len() > MAX_HIGHLIGHT {
+                            let mut cut = MAX_HIGHLIGHT;
+                            while !f.content.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  Preview truncated to the first {} KB of {} KB. \
+                                     The full file is still copied.",
+                                    icons::INFO,
+                                    MAX_HIGHLIGHT / 1000,
+                                    f.content.len() / 1000
+                                ))
+                                .color(p.warning),
+                            );
                             ui.add(
-                                egui::Label::new(RichText::new(&*f.content).monospace())
+                                egui::Label::new(RichText::new(&f.content[..cut]).monospace())
                                     .selectable(true),
                             );
                         } else {
