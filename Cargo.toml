@@ -2,7 +2,32 @@
 name = "repocrate"
 version = "0.1.0"
 edition = "2024"
-description = "Sélectionne les fichiers d'un repo, compte les tokens et copie le tout formaté pour un LLM — port 100% Rust de PasteMax"
+rust-version = "1.100"
+description = "Select repository files, count tokens and copy everything formatted for an LLM — a native Rust port of PasteMax"
 license = "MIT"
 
 [dependencies]
+anyhow = "1.0.105"
+content_inspector = "0.2.4"
+crossbeam-channel = "0.5.17"
+directories = "6.0.0"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11", "accesskit"] }
+egui = "0.37.0"
+egui_extras = { version = "0.37.0", features = ["syntect"] }
+ignore = "0.4.35"
+notify = "9.0.0"
+notify-debouncer-full = "0.8.0"
+rayon = "1.12.0"
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tiktoken-rs = "0.12.1"
+ureq = "3.5.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

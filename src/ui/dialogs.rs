@@ -1,0 +1,803 @@
+//! Modal dialogs.
+
+use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Modal, RichText, Stroke, vec2};
+use repocrate::core::ignore_rules::{self, IgnoreMode};
+use repocrate::core::{language, tasks, tokens};
+
+use super::icons;
+use super::theme;
+use super::widgets::{self, icon_button};
+use crate::app::{Dialog, RepoCrateApp};
+use crate::settings::{self, Workspace};
+
+impl RepoCrateApp {
+    pub fn dialogs_ui(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.clone() else {
+            return;
+        };
+        let p = self.palette;
+        let frame = Frame::new()
+            .fill(p.bg)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18))
+            .shadow(ctx.global_style().visuals.window_shadow);
+        let screen = ctx.content_rect();
+        let backdrop = egui::Color32::from_black_alpha(if p.dark { 150 } else { 90 });
+        let modal = Modal::new(Id::unique(("dialog", dialog_key(&dialog))))
+            .frame(frame)
+            .backdrop_color(backdrop);
+
+        let mut close = false;
+        let resp = modal.show(ctx, |ui| {
+            let (w, h) = match dialog {
+                Dialog::Preview(_) | Dialog::HistoryDetail(_) => {
+                    (screen.width() * 0.78, screen.height() * 0.78)
+                }
+                Dialog::ConfirmUseFolder { .. } => (440.0, 0.0),
+                _ => (screen.width().min(640.0) - 40.0, screen.height() * 0.7),
+            };
+            ui.set_width(w.max(320.0));
+            match &dialog {
+                Dialog::Preview(fi) => self.preview_dialog(ui, *fi, h, &mut close),
+                Dialog::IgnorePatterns => self.ignore_dialog(ui, h, &mut close),
+                Dialog::Workspaces => self.workspaces_dialog(ui, h, &mut close),
+                Dialog::History => self.history_dialog(ui, h, &mut close),
+                Dialog::HistoryDetail(i) => self.history_detail_dialog(ui, *i, h, &mut close),
+                Dialog::CustomTasks => self.tasks_dialog(ui, h, &mut close),
+                Dialog::ConfirmUseFolder { workspace } => {
+                    self.confirm_folder_dialog(ui, workspace, &mut close)
+                }
+            }
+        });
+        if resp.should_close() || close {
+            if self.dialog == Some(dialog) {
+                self.dialog = None;
+            }
+            self.gitignores = None;
+        }
+    }
+
+    fn dialog_title(&self, ui: &mut egui::Ui, icon: &str, title: &str, close: &mut bool) {
+        let p = self.palette;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon).size(18.0).color(p.primary));
+            ui.label(RichText::new(title).font(theme::bold(17.0)).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, &p, icons::X, "Close").clicked() {
+                    *close = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
+
+    // ------------------------------------------------------------ preview
+
+    fn preview_dialog(&mut self, ui: &mut egui::Ui, fi: usize, h: f32, close: &mut bool) {
+        let p = self.palette;
+        let Some(f) = self.files.get(fi).cloned() else {
+            ui.label("No file selected.");
+            return;
+        };
+        self.dialog_title(ui, super::sidebar::file_icon(&f.name), &f.name, close);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&f.rel)
+                    .monospace()
+                    .size(12.0)
+                    .color(p.text_secondary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy").clicked() {
+                    self.copy_text(f.content.to_string(), &f.name);
+                }
+                let selected = self.selected[fi];
+                let (icon, label) = if selected {
+                    (icons::X, "Remove from selection")
+                } else {
+                    (icons::PLUS, "Add to selection")
+                };
+                if ui
+                    .add_enabled_ui(self.selectable(fi) || selected, |ui| {
+                        widgets::secondary_button(ui, &p, Some(icon), label)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.toggle_file(fi);
+                }
+                ui.label(
+                    RichText::new(format!("~{} tokens", tokens::format_grouped(f.tokens)))
+                        .color(p.text_secondary),
+                );
+            });
+        });
+        ui.add_space(8.0);
+        let lang = language::for_path(&f.rel);
+        let code_theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
+        Frame::new()
+            .fill(p.bg_secondary)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                egui::ScrollArea::both()
+                    .max_height(h - 90.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        const MAX_HIGHLIGHT: usize = 400_000;
+                        if f.content.len() > MAX_HIGHLIGHT {
+                            ui.add(
+                                egui::Label::new(RichText::new(&*f.content).monospace())
+                                    .selectable(true),
+                            );
+                        } else {
+                            egui_extras::syntax_highlighting::code_view_ui(
+                                ui,
+                                &code_theme,
+                                &f.content,
+                                &lang,
+                            );
+                        }
+                    });
+            });
+    }
+
+    // ------------------------------------------------------------ ignore patterns
+
+    fn ignore_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
+        let p = self.palette;
+        self.dialog_title(ui, icons::PROHIBIT, "Applied Ignore Patterns", close);
+        let (mut mode, mut custom) = self
+            .ignore_draft
+            .clone()
+            .unwrap_or((self.s.ignore_mode, self.s.custom_ignores.clone()));
+
+        ui.horizontal(|ui| {
+            for (m, label) in [
+                (IgnoreMode::Automatic, "Automatic"),
+                (IgnoreMode::Global, "Global"),
+            ] {
+                let active = mode == m;
+                let btn = egui::Button::new(RichText::new(label).color(if active {
+                    p.cta_text
+                } else {
+                    p.text
+                }))
+                .fill(if active { p.primary } else { p.bg_tertiary })
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .min_size(vec2(110.0, 30.0));
+                if ui.add(btn).clicked() {
+                    mode = m;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let explain = match mode {
+            IgnoreMode::Automatic => {
+                "Uses the project's own .gitignore files (nested ones included) to decide what to ignore. Most accurate for large repositories and monorepos."
+            }
+            IgnoreMode::Global => {
+                "Uses a static global pattern list plus your custom patterns. .gitignore files are not read."
+            }
+        };
+        ui.label(RichText::new(explain).size(12.5).color(p.text_secondary));
+        ui.add_space(8.0);
+        widgets::search_field(
+            ui,
+            &p,
+            &mut self.ignore_search,
+            "Search patterns…",
+            "ignore-search",
+        );
+        ui.add_space(6.0);
+        let q = self.ignore_search.to_lowercase();
+
+        if mode == IgnoreMode::Automatic && self.gitignores.is_none() {
+            self.gitignores = Some(
+                self.root
+                    .as_ref()
+                    .map(|r| ignore_rules::collect_gitignores(r))
+                    .unwrap_or_default(),
+            );
+        }
+
+        egui::ScrollArea::vertical()
+            .max_height(h - 220.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let section = |ui: &mut egui::Ui, title: &str, subtitle: &str, pats: &[String]| {
+                    let shown: Vec<&String> = pats
+                        .iter()
+                        .filter(|s| q.is_empty() || s.to_lowercase().contains(&q))
+                        .collect();
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!("{title}  ·  {} pattern(s)", shown.len())).strong(),
+                    )
+                    .id_salt(title)
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(subtitle).small().color(p.text_secondary));
+                        ui.horizontal_wrapped(|ui| {
+                            for s in shown {
+                                widgets::badge(ui, s, p.text, p.bg_tertiary);
+                            }
+                        });
+                    });
+                };
+                let defaults: Vec<String> = ignore_rules::DEFAULT_PATTERNS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                section(ui, "Default exclusions", "Always applied", &defaults);
+                match mode {
+                    IgnoreMode::Automatic => match &self.gitignores {
+                        Some(files) if !files.is_empty() => {
+                            for g in files {
+                                section(
+                                    ui,
+                                    &format!("Repository rules ({})", g.dir),
+                                    &format!("From {}/.gitignore", g.dir.trim_end_matches('/')),
+                                    &g.patterns,
+                                );
+                            }
+                        }
+                        _ if self.root.is_none() => {
+                            ui.label(
+                                RichText::new("Select a folder to view ignore patterns.")
+                                    .color(p.text_secondary),
+                            );
+                        }
+                        _ => {
+                            ui.label(
+                                RichText::new("No .gitignore found in this folder.")
+                                    .color(p.text_secondary),
+                            );
+                        }
+                    },
+                    IgnoreMode::Global => {
+                        let global: Vec<String> = ignore_rules::GLOBAL_PATTERNS
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect();
+                        section(ui, "Global exclusions", "Built-in list", &global);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Custom global ignores").strong());
+                        let mut remove = None;
+                        for (i, c) in custom.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(c).monospace());
+                                if widgets::icon_button_sized(
+                                    ui,
+                                    &p,
+                                    icons::X,
+                                    "Remove pattern",
+                                    20.0,
+                                    12.0,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    remove = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            custom.remove(i);
+                        }
+                        ui.horizontal(|ui| {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.new_ignore_pattern)
+                                    .hint_text("Enter additional ignore pattern")
+                                    .desired_width(260.0),
+                            );
+                            let enter =
+                                r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (widgets::secondary_button(ui, &p, Some(icons::PLUS), "Add pattern")
+                                .clicked()
+                                || enter)
+                                && !self.new_ignore_pattern.trim().is_empty()
+                            {
+                                let pat = self.new_ignore_pattern.trim().to_string();
+                                if !custom.contains(&pat) {
+                                    custom.push(pat);
+                                }
+                                self.new_ignore_pattern.clear();
+                            }
+                        });
+                    }
+                }
+            });
+        self.ignore_draft = Some((mode, custom.clone()));
+
+        ui.add_space(10.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::primary_button(ui, &p, "Save & apply", true, Some(140.0)).clicked() {
+                self.apply_ignore_settings(mode, custom);
+                self.ignore_draft = None;
+                *close = true;
+            }
+            if widgets::secondary_button(ui, &p, None, "Cancel").clicked() {
+                self.ignore_draft = None;
+                *close = true;
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ workspaces
+
+    fn workspaces_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
+        let p = self.palette;
+        self.dialog_title(ui, icons::BRIEFCASE, "Workspace Manager", close);
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.new_workspace_name)
+                    .hint_text("New workspace name")
+                    .desired_width(ui.available_width() - 110.0),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (widgets::secondary_button(ui, &p, Some(icons::PLUS), "Create").clicked() || enter)
+                && !self.new_workspace_name.trim().is_empty()
+            {
+                let now = settings::now_secs();
+                let id = format!("workspace-{now}-{}", self.s.workspaces.len());
+                self.s.workspaces.push(Workspace {
+                    id: id.clone(),
+                    name: self.new_workspace_name.trim().to_string(),
+                    folder: None,
+                    created_at: now,
+                    last_used: now,
+                });
+                self.new_workspace_name.clear();
+                if self.root.is_some() {
+                    self.dialog = Some(Dialog::ConfirmUseFolder { workspace: id });
+                } else {
+                    self.pick_folder_for_workspace(&id);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if self.s.workspaces.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("No workspaces yet. Create one to get started.")
+                        .color(p.text_secondary),
+                )
+            });
+            ui.add_space(20.0);
+            return;
+        }
+        let mut open = None;
+        let mut delete = None;
+        let mut assign = None;
+        let mut clear = None;
+        egui::ScrollArea::vertical()
+            .max_height(h - 120.0)
+            .show(ui, |ui| {
+                for w in &self.s.workspaces {
+                    let current = self.s.current_workspace.as_ref() == Some(&w.id);
+                    let resp = Frame::new()
+                        .fill(if current {
+                            p.primary_soft
+                        } else {
+                            p.bg_secondary
+                        })
+                        .stroke(Stroke::new(1.0, if current { p.primary } else { p.border }))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&w.name).strong().color(p.text));
+                                    ui.label(
+                                        RichText::new(
+                                            w.folder.as_deref().unwrap_or("No folder assigned"),
+                                        )
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button(ui, &p, icons::TRASH, "Delete this workspace")
+                                        .clicked()
+                                    {
+                                        delete = Some(w.id.clone());
+                                    }
+                                    if w.folder.is_some()
+                                        && icon_button(ui, &p, icons::X, "Clear folder assignment")
+                                            .clicked()
+                                    {
+                                        clear = Some(w.id.clone());
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        &p,
+                                        icons::FOLDER_OPEN,
+                                        "Set current folder for this workspace",
+                                    )
+                                    .clicked()
+                                    {
+                                        assign = Some(w.id.clone());
+                                    }
+                                });
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
+                        open = Some(w.id.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        if let Some(id) = delete {
+            self.s.workspaces.retain(|w| w.id != id);
+            if self.s.current_workspace.as_ref() == Some(&id) {
+                self.s.current_workspace = None;
+            }
+        }
+        if let Some(id) = clear
+            && let Some(w) = self.s.workspaces.iter_mut().find(|w| w.id == id)
+        {
+            w.folder = None;
+        }
+        if let Some(id) = assign {
+            match self.s.folder.clone() {
+                Some(folder) => {
+                    if let Some(w) = self.s.workspaces.iter_mut().find(|w| w.id == id) {
+                        w.folder = Some(folder);
+                    }
+                    self.s.current_workspace = Some(id);
+                }
+                None => self.notify("Please select a folder first", true),
+            }
+        }
+        if let Some(id) = open {
+            let folder = self
+                .s
+                .workspaces
+                .iter()
+                .find(|w| w.id == id)
+                .and_then(|w| w.folder.clone());
+            match folder {
+                Some(folder) => {
+                    if let Some(w) = self.s.workspaces.iter_mut().find(|w| w.id == id) {
+                        w.last_used = settings::now_secs();
+                    }
+                    self.open_folder(folder.into());
+                    self.s.current_workspace = Some(id);
+                    *close = true;
+                }
+                None => self.pick_folder_for_workspace(&id),
+            }
+        }
+    }
+
+    fn pick_folder_for_workspace(&mut self, id: &str) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Select a folder for this workspace")
+            .pick_folder()
+        {
+            let key = folder.to_string_lossy().into_owned();
+            if let Some(w) = self.s.workspaces.iter_mut().find(|w| w.id == id) {
+                w.folder = Some(key);
+            }
+            self.open_folder(folder);
+            self.s.current_workspace = Some(id.to_string());
+        }
+    }
+
+    fn confirm_folder_dialog(&mut self, ui: &mut egui::Ui, id: &str, close: &mut bool) {
+        let p = self.palette;
+        self.dialog_title(ui, icons::FOLDER_OPEN, "Use Current Folder?", close);
+        ui.label("Do you want to use the current folder for this workspace?");
+        ui.label(
+            RichText::new(self.s.folder.clone().unwrap_or_default())
+                .monospace()
+                .color(p.primary),
+        );
+        ui.add_space(14.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::primary_button(ui, &p, "Yes, use this folder", true, None).clicked() {
+                let folder = self.s.folder.clone();
+                if let Some(w) = self.s.workspaces.iter_mut().find(|w| w.id == id) {
+                    w.folder = folder;
+                }
+                self.s.current_workspace = Some(id.to_string());
+                self.dialog = Some(Dialog::Workspaces);
+            }
+            if widgets::secondary_button(ui, &p, None, "No, choose another folder").clicked() {
+                self.pick_folder_for_workspace(id);
+                self.dialog = Some(Dialog::Workspaces);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ history
+
+    fn history_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
+        let p = self.palette;
+        self.dialog_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Copy History", close);
+        if self.s.history.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No copy history available").color(p.text_secondary))
+            });
+            ui.add_space(20.0);
+            return;
+        }
+        let mut copy = None;
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .max_height(h - 110.0)
+            .show(ui, |ui| {
+                for (i, e) in self.s.history.iter().enumerate() {
+                    let resp = Frame::new()
+                        .fill(p.bg_secondary)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(settings::format_timestamp(e.timestamp)).strong(),
+                                );
+                                widgets::badge(ui, &e.label, p.primary, p.primary_soft);
+                                widgets::badge(
+                                    ui,
+                                    &format!("~{} tokens", tokens::format_compact(e.tokens)),
+                                    p.text_secondary,
+                                    p.bg_tertiary,
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button(ui, &p, icons::COPY, "Copy to clipboard")
+                                        .clicked()
+                                    {
+                                        copy = Some(i);
+                                    }
+                                });
+                            });
+                            if let Some(folder) = &e.folder {
+                                ui.label(
+                                    RichText::new(folder)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                            }
+                            let preview: String = e
+                                .content
+                                .lines()
+                                .filter(|l| !l.starts_with('<'))
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join("  ");
+                            let preview: String = preview.chars().take(110).collect();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(preview).size(12.0).color(p.text_secondary),
+                                )
+                                .truncate(),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
+                        open = Some(i);
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+        if let Some(i) = copy {
+            let text = self.s.history[i].content.clone();
+            self.copy_text(text, "History entry");
+        }
+        if let Some(i) = open {
+            self.dialog = Some(Dialog::HistoryDetail(i));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::secondary_button(ui, &p, Some(icons::TRASH), "Clear history").clicked() {
+                self.s.history.clear();
+            }
+        });
+    }
+
+    fn history_detail_dialog(&mut self, ui: &mut egui::Ui, i: usize, h: f32, close: &mut bool) {
+        let p = self.palette;
+        let Some(e) = self.s.history.get(i).cloned() else {
+            *close = true;
+            return;
+        };
+        self.dialog_title(ui, icons::CLIPBOARD_TEXT, "Copied Content Detail", close);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Copied on {}",
+                    settings::format_timestamp(e.timestamp)
+                ))
+                .color(p.text_secondary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::secondary_button(ui, &p, Some(icons::COPY), "Copy to clipboard")
+                    .clicked()
+                {
+                    self.copy_text(e.content.clone(), "History entry");
+                }
+                if widgets::secondary_button(ui, &p, Some(icons::ARROW_COUNTER_CLOCKWISE), "Back")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::History);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(p.bg_secondary)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                egui::ScrollArea::both()
+                    .max_height(h - 90.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&e.content).monospace().size(12.0))
+                                .selectable(true),
+                        );
+                    });
+            });
+    }
+
+    // ------------------------------------------------------------ custom task types
+
+    fn tasks_dialog(&mut self, ui: &mut egui::Ui, h: f32, close: &mut bool) {
+        let p = self.palette;
+        let title = if self.task_editing.is_some() {
+            "Edit Custom Task Type"
+        } else {
+            "Add Custom Task Type"
+        };
+        self.dialog_title(ui, icons::SPARKLE, title, close);
+        egui::Grid::new("task-form")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Task type name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.task_draft.label)
+                        .hint_text("Enter task type name")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.end_row();
+                ui.label("Description");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.task_draft.description)
+                        .hint_text("Enter a short description")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.end_row();
+            });
+        ui.label("Task type prompt");
+        ui.add_sized(
+            vec2(ui.available_width(), 130.0),
+            egui::TextEdit::multiline(&mut self.task_draft.prompt)
+                .hint_text("Enter task type prompt"),
+        );
+        if let Some(err) = &self.task_error {
+            ui.label(RichText::new(err).color(p.error));
+        }
+        ui.add_space(6.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = if self.task_editing.is_some() {
+                "Update task type"
+            } else {
+                "Add task type"
+            };
+            if widgets::primary_button(ui, &p, label, true, Some(160.0)).clicked() {
+                let all = self.all_tasks();
+                match tasks::validate_label(
+                    &self.task_draft.label,
+                    &all,
+                    self.task_editing.as_deref(),
+                ) {
+                    Err(e) => self.task_error = Some(e.into()),
+                    Ok(()) => {
+                        let mut t = self.task_draft.clone();
+                        t.label = t.label.trim().to_string();
+                        match &self.task_editing {
+                            Some(id) => {
+                                t.id = id.clone();
+                                if let Some(slot) =
+                                    self.s.custom_tasks.iter_mut().find(|x| &x.id == id)
+                                {
+                                    *slot = t;
+                                }
+                            }
+                            None => {
+                                t.id = tasks::id_from_label(&t.label);
+                                self.s.custom_tasks.push(t);
+                            }
+                        }
+                        self.task_draft = crate::app::empty_task();
+                        self.task_editing = None;
+                        self.task_error = None;
+                    }
+                }
+            }
+            let secondary = if self.task_editing.is_some() {
+                "Cancel"
+            } else {
+                "Clear"
+            };
+            if widgets::secondary_button(ui, &p, None, secondary).clicked() {
+                self.task_draft = crate::app::empty_task();
+                self.task_editing = None;
+                self.task_error = None;
+            }
+        });
+
+        if !self.s.custom_tasks.is_empty() {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.label(RichText::new("Existing custom task types").strong());
+            let mut edit = None;
+            let mut delete = None;
+            egui::ScrollArea::vertical()
+                .max_height((h - 360.0).max(120.0))
+                .show(ui, |ui| {
+                    for t in &self.s.custom_tasks {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&t.label).strong());
+                                if !t.description.is_empty() {
+                                    ui.label(
+                                        RichText::new(&t.description)
+                                            .small()
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, &p, icons::TRASH, "Delete").clicked() {
+                                    delete = Some(t.id.clone());
+                                }
+                                if icon_button(ui, &p, icons::PENCIL_SIMPLE, "Edit").clicked() {
+                                    edit = Some(t.clone());
+                                }
+                            });
+                        });
+                    }
+                });
+            if let Some(t) = edit {
+                self.task_editing = Some(t.id.clone());
+                self.task_draft = t;
+                self.task_error = None;
+            }
+            if let Some(id) = delete {
+                self.s.custom_tasks.retain(|t| t.id != id);
+                if self.s.task_type == id {
+                    self.s.task_type = "none".into();
+                }
+            }
+        }
+    }
+}
+
+fn dialog_key(d: &Dialog) -> &'static str {
+    match d {
+        Dialog::Preview(_) => "preview",
+        Dialog::IgnorePatterns => "ignore",
+        Dialog::Workspaces => "workspaces",
+        Dialog::History => "history",
+        Dialog::HistoryDetail(_) => "history-detail",
+        Dialog::CustomTasks => "tasks",
+        Dialog::ConfirmUseFolder { .. } => "confirm",
+    }
+}

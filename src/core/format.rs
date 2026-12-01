@@ -1,0 +1,405 @@
+//! Clipboard output, byte-compatible with PasteMax `contentFormatUtils.ts`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::language;
+use super::scan::FileEntry;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortOrder {
+    #[default]
+    TokensDesc,
+    TokensAsc,
+    NameAsc,
+    NameDesc,
+    PathAsc,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 5] = [
+        SortOrder::TokensDesc,
+        SortOrder::TokensAsc,
+        SortOrder::NameAsc,
+        SortOrder::NameDesc,
+        SortOrder::PathAsc,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortOrder::TokensDesc => "Tokens: High to Low",
+            SortOrder::TokensAsc => "Tokens: Low to High",
+            SortOrder::NameAsc => "Name: A to Z",
+            SortOrder::NameDesc => "Name: Z to A",
+            SortOrder::PathAsc => "Path: A to Z",
+        }
+    }
+
+    pub fn sort(self, files: &mut [&FileEntry]) {
+        match self {
+            SortOrder::TokensDesc => {
+                files.sort_by(|a, b| b.tokens.cmp(&a.tokens).then(a.rel.cmp(&b.rel)))
+            }
+            SortOrder::TokensAsc => {
+                files.sort_by(|a, b| a.tokens.cmp(&b.tokens).then(a.rel.cmp(&b.rel)))
+            }
+            SortOrder::NameAsc => files.sort_by_key(|f| f.name.to_lowercase()),
+            SortOrder::NameDesc => {
+                files.sort_by_key(|f| f.name.to_lowercase());
+                files.reverse();
+            }
+            SortOrder::PathAsc => files.sort_by(|a, b| a.rel.cmp(&b.rel)),
+        }
+    }
+}
+
+/// Layout of the clipboard payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OutputStyle {
+    /// One XML `<document>` per file (source + content), the task recalled at the top and the
+    /// full instructions at the end — the layout current vendor prompting guides recommend.
+    #[default]
+    Structured,
+    /// Byte-compatible with PasteMax (`File: path` blocks inside `<file_contents>`).
+    PasteMax,
+}
+
+impl OutputStyle {
+    pub const ALL: [OutputStyle; 2] = [OutputStyle::Structured, OutputStyle::PasteMax];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputStyle::Structured => "Structured XML",
+            OutputStyle::PasteMax => "PasteMax classic",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            OutputStyle::Structured => {
+                "One <document> per file with its <source> path; task recalled at the top, full instructions at the end"
+            }
+            OutputStyle::PasteMax => {
+                "Exact PasteMax output: File: path blocks inside <file_contents>, instructions at the end"
+            }
+        }
+    }
+}
+
+pub struct CopyOptions<'a> {
+    /// Root folder as shown in the `<file_map>` header.
+    pub root_display: &'a str,
+    pub include_tree: bool,
+    pub include_binary_paths: bool,
+    pub sort: SortOrder,
+    pub style: OutputStyle,
+}
+
+/// Full clipboard payload for the selected files and the user's instructions.
+pub fn build(selected: &[&FileEntry], opts: &CopyOptions, instructions: &str) -> String {
+    match opts.style {
+        OutputStyle::PasteMax => full_content(&base_content(selected, opts), instructions),
+        OutputStyle::Structured => structured(selected, opts, instructions),
+    }
+}
+
+/// Sorted (text, binary) split of the selection.
+fn split<'a>(
+    selected: &[&'a FileEntry],
+    sort: SortOrder,
+) -> (Vec<&'a FileEntry>, Vec<&'a FileEntry>) {
+    let mut files: Vec<&FileEntry> = selected.to_vec();
+    sort.sort(&mut files);
+    let (binary, text): (Vec<&FileEntry>, Vec<&FileEntry>) =
+        files.into_iter().partition(|f| f.is_binary);
+    (text, binary)
+}
+
+fn file_map(text: &[&FileEntry], binary: &[&FileEntry], opts: &CopyOptions) -> String {
+    let mut tree_files: Vec<&str> = text.iter().map(|f| f.rel.as_str()).collect();
+    if opts.include_binary_paths {
+        tree_files.extend(binary.iter().map(|f| f.rel.as_str()));
+    }
+    let mut out = String::from("<file_map>\n");
+    out.push_str(&opts.root_display.replace('\\', "/"));
+    out.push('\n');
+    out.push_str(&ascii_tree(&tree_files));
+    out.push_str("\n</file_map>\n\n");
+    out
+}
+
+/// PasteMax `<file_map>` + `<file_contents>` for the selected files (empty string when none).
+pub fn base_content(selected: &[&FileEntry], opts: &CopyOptions) -> String {
+    if selected.is_empty() {
+        return String::new();
+    }
+    let (text, binary) = split(selected, opts.sort);
+
+    let mut out = String::new();
+    if opts.include_tree {
+        out.push_str(&file_map(&text, &binary, opts));
+    }
+
+    out.push_str("<file_contents>\n");
+    for f in &text {
+        out.push_str("File: ");
+        out.push_str(&f.rel);
+        out.push_str("\n```");
+        out.push_str(&language::for_path(&f.rel));
+        out.push('\n');
+        out.push_str(&f.content);
+        out.push_str("\n```\n\n");
+    }
+    if opts.include_binary_paths && !binary.is_empty() {
+        out.push_str("<binary_files>\n");
+        for f in &binary {
+            out.push_str("File: ");
+            out.push_str(&f.rel);
+            out.push_str("\nThis is a file of the type: ");
+            out.push_str(&capitalize(&language::for_path(&f.rel)));
+            out.push_str("\n\n");
+        }
+        out.push_str("</binary_files>\n\n");
+    }
+    out.push_str("</file_contents>\n");
+    out
+}
+
+/// A backtick fence longer than any backtick run inside `content`.
+fn fence_for(content: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in content.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat((longest + 1).max(3))
+}
+
+/// First non-empty line of the instructions, shortened, for the `<task>` recall.
+fn task_summary(instructions: &str) -> Option<String> {
+    let line = instructions
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    const MAX: usize = 240;
+    Some(if line.chars().count() > MAX {
+        format!("{}…", line.chars().take(MAX).collect::<String>())
+    } else {
+        line.to_string()
+    })
+}
+
+/// Structured layout: task recall, file map, one `<document>` per file, full instructions last.
+fn structured(selected: &[&FileEntry], opts: &CopyOptions, instructions: &str) -> String {
+    let block = instructions_block(instructions);
+    if selected.is_empty() {
+        return block;
+    }
+    let (text, binary) = split(selected, opts.sort);
+    let mut out = String::new();
+
+    if let Some(summary) = task_summary(instructions) {
+        out.push_str("<task>\n");
+        out.push_str(&summary);
+        out.push_str(
+            "\n(The complete instructions are in <user_instructions> at the end, after the files.)\n</task>\n\n",
+        );
+    }
+    if opts.include_tree {
+        out.push_str(&file_map(&text, &binary, opts));
+    }
+
+    out.push_str("<documents>\n");
+    for (i, f) in text.iter().enumerate() {
+        let fence = fence_for(&f.content);
+        out.push_str(&format!(
+            "<document index=\"{}\">\n<source>{}</source>\n<document_content>\n",
+            i + 1,
+            f.rel
+        ));
+        out.push_str(&fence);
+        out.push_str(&language::for_path(&f.rel));
+        out.push('\n');
+        out.push_str(&f.content);
+        if !f.content.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&fence);
+        out.push_str("\n</document_content>\n</document>\n");
+    }
+    out.push_str("</documents>\n");
+
+    if opts.include_binary_paths && !binary.is_empty() {
+        out.push_str("\n<binary_files>\n");
+        for f in &binary {
+            out.push_str(&format!(
+                "<file path=\"{}\" type=\"{}\" size=\"{}\" />\n",
+                f.rel,
+                capitalize(&language::for_path(&f.rel)),
+                f.size
+            ));
+        }
+        out.push_str("</binary_files>\n");
+    }
+    if !block.is_empty() {
+        out.push('\n');
+        out.push_str(&block);
+    }
+    out
+}
+
+/// `<user_instructions>` block (empty when the text is blank).
+pub fn instructions_block(text: &str) -> String {
+    let t = text.trim();
+    if t.is_empty() {
+        String::new()
+    } else {
+        format!("<user_instructions>\n{t}\n</user_instructions>\n")
+    }
+}
+
+/// PasteMax payload: files first, then the instructions.
+pub fn full_content(base: &str, instructions: &str) -> String {
+    let block = instructions_block(instructions);
+    match (base.is_empty(), block.is_empty()) {
+        (false, false) => format!("{base}\n\n{block}"),
+        (false, true) => base.to_string(),
+        (true, _) => block,
+    }
+}
+
+#[derive(Default)]
+struct TreeDir<'a> {
+    dirs: BTreeMap<&'a str, TreeDir<'a>>,
+    files: Vec<&'a str>,
+}
+
+/// ASCII tree of relative paths: folders first, then files, each sorted by name.
+pub fn ascii_tree(paths: &[&str]) -> String {
+    if paths.is_empty() {
+        return "No files selected.".into();
+    }
+    let mut root = TreeDir::default();
+    for p in paths {
+        let parts: Vec<&str> = p.split('/').collect();
+        let mut node = &mut root;
+        for d in &parts[..parts.len() - 1] {
+            node = node.dirs.entry(d).or_default();
+        }
+        node.files.push(parts[parts.len() - 1]);
+    }
+    let mut out = String::new();
+    render(&root, "", &mut out);
+    out
+}
+
+fn render(dir: &TreeDir, prefix: &str, out: &mut String) {
+    let mut entries: Vec<(&str, Option<&TreeDir>)> =
+        dir.dirs.iter().map(|(n, d)| (*n, Some(d))).collect();
+    let mut files: Vec<&str> = dir.files.clone();
+    files.sort_by_key(|f| f.to_lowercase());
+    entries.sort_by_key(|(n, _)| n.to_lowercase());
+    entries.extend(files.into_iter().map(|f| (f, None)));
+    let count = entries.len();
+    for (i, (name, sub)) in entries.into_iter().enumerate() {
+        let last = i + 1 == count;
+        out.push_str(prefix);
+        out.push_str(if last { "└── " } else { "├── " });
+        out.push_str(name);
+        out.push('\n');
+        if let Some(sub) = sub {
+            let next = format!("{prefix}{}", if last { "    " } else { "│   " });
+            render(sub, &next, out);
+        }
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn f(rel: &str, content: &str, tokens: usize, bin: bool) -> FileEntry {
+        FileEntry {
+            rel: rel.into(),
+            name: rel.rsplit('/').next().unwrap().into(),
+            abs: PathBuf::from(rel),
+            size: content.len() as u64,
+            modified: None,
+            tokens,
+            content: Arc::from(content),
+            is_binary: bin,
+            skipped: None,
+        }
+    }
+
+    #[test]
+    fn tree_rendering() {
+        let t = ascii_tree(&["src/main.rs", "README.md", "src/ui/app.rs"]);
+        assert_eq!(
+            t,
+            "├── src\n│   ├── ui\n│   │   └── app.rs\n│   └── main.rs\n└── README.md\n"
+        );
+    }
+
+    #[test]
+    fn pastemax_compatible_output() {
+        let a = f("src/a.rs", "fn a() {}", 9, false);
+        let b = f("b.py", "x = 1", 3, false);
+        let img = f("logo.png", "", 0, true);
+        let opts = CopyOptions {
+            root_display: "C:\\repo",
+            include_tree: true,
+            include_binary_paths: true,
+            sort: SortOrder::TokensDesc,
+            style: OutputStyle::PasteMax,
+        };
+        let out = base_content(&[&b, &img, &a], &opts);
+        let expected = "<file_map>\nC:/repo\n├── src\n│   └── a.rs\n├── b.py\n└── logo.png\n\n</file_map>\n\n\
+<file_contents>\nFile: src/a.rs\n```rust\nfn a() {}\n```\n\nFile: b.py\n```python\nx = 1\n```\n\n\
+<binary_files>\nFile: logo.png\nThis is a file of the type: Png\n\n</binary_files>\n\n</file_contents>\n";
+        assert_eq!(out, expected);
+        let full = full_content(&out, "  explain  ");
+        assert!(full.ends_with(
+            "</file_contents>\n\n\n<user_instructions>\nexplain\n</user_instructions>\n"
+        ));
+        assert_eq!(base_content(&[], &opts), "");
+        assert_eq!(build(&[&b, &img, &a], &opts, "  explain  "), full);
+    }
+
+    #[test]
+    fn structured_output() {
+        let a = f("src/a.rs", "let s = \"```\";", 9, false);
+        let img = f("logo.png", "", 0, true);
+        let opts = CopyOptions {
+            root_display: "/repo",
+            include_tree: false,
+            include_binary_paths: true,
+            sort: SortOrder::TokensDesc,
+            style: OutputStyle::Structured,
+        };
+        let out = build(&[&a, &img], &opts, "Fix the bug\nDetails here");
+        let expected = "<task>\nFix the bug\n(The complete instructions are in <user_instructions> at the end, after the files.)\n</task>\n\n\
+<documents>\n<document index=\"1\">\n<source>src/a.rs</source>\n<document_content>\n````rust\nlet s = \"```\";\n````\n</document_content>\n</document>\n</documents>\n\n\
+<binary_files>\n<file path=\"logo.png\" type=\"Png\" size=\"0\" />\n</binary_files>\n\n\
+<user_instructions>\nFix the bug\nDetails here\n</user_instructions>\n";
+        assert_eq!(out, expected);
+        assert_eq!(build(&[&a], &opts, ""), build(&[&a], &opts, "   "));
+        assert!(!build(&[&a], &opts, "").contains("<task>"));
+    }
+}
