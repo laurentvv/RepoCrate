@@ -35,7 +35,14 @@ pub enum Dialog {
     ConfirmUseFolder {
         workspace: String,
     },
-    ConfirmSensitiveCopy,
+    ConfirmSensitive(PendingAction),
+}
+
+/// What the sensitive-file confirmation dialog leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingAction {
+    Copy,
+    Export,
 }
 
 pub struct Toast {
@@ -937,7 +944,7 @@ impl RepoCrateApp {
             return;
         }
         if !self.selected_sensitive().is_empty() {
-            self.dialog = Some(Dialog::ConfirmSensitiveCopy);
+            self.dialog = Some(Dialog::ConfirmSensitive(PendingAction::Copy));
             return;
         }
         self.copy_all_confirmed();
@@ -968,6 +975,60 @@ impl RepoCrateApp {
     pub fn copy_text(&mut self, text: String, what: &str) {
         self.ctx.copy_text(text);
         self.notify(&format!("{what} copied to clipboard"), false);
+    }
+
+    /// Export the payload to a file, asking first when likely secrets are selected.
+    pub fn export_all(&mut self) {
+        if self.selected_count() == 0 {
+            return;
+        }
+        if !self.selected_sensitive().is_empty() {
+            self.dialog = Some(Dialog::ConfirmSensitive(PendingAction::Export));
+            return;
+        }
+        self.export_all_confirmed();
+    }
+
+    /// Export the payload without the sensitive-file check (after the user confirmed).
+    /// The native save dialog comes first: nothing is built when it is cancelled.
+    pub fn export_all_confirmed(&mut self) {
+        let n = self.selected_count();
+        if n == 0 {
+            self.notify("Nothing to export: no file is selected", true);
+            return;
+        }
+        let style = self.s.output_style;
+        let suggested = format::default_file_name(style, self.s.folder.as_deref().unwrap_or(""));
+        let ext = style.default_extension();
+        let target = rfd::FileDialog::new()
+            .set_title("Export the prompt to a file")
+            .set_file_name(&suggested)
+            .add_filter(format!("Prompt file (*.{ext})"), &[ext])
+            .add_filter("All files", &["*"])
+            .save_file();
+        let Some(path) = target else {
+            return;
+        };
+        let text = self.build_output();
+        let tokens = self.total_tokens().0;
+        match std::fs::write(&path, text.as_bytes()) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                self.s.push_history(HistoryEntry {
+                    content: text,
+                    timestamp: settings::now_secs(),
+                    label: format!("{n} files \u{b7} export"),
+                    folder: self.s.folder.clone(),
+                    tokens,
+                    content_dropped: false,
+                });
+                self.notify(&format!("Exported to {name}"), false);
+            }
+            Err(e) => self.notify(&format!("Export failed: {e}"), true),
+        }
     }
 
     pub fn notify(&mut self, text: &str, error: bool) {
@@ -1067,6 +1128,7 @@ impl RepoCrateApp {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let open = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
         let copy = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+        let export = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
         let find = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
         let refresh = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
         // A modal dialog owns the keyboard: the shortcuts would act on the window behind it.
@@ -1078,6 +1140,9 @@ impl RepoCrateApp {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&copy)) {
             self.copy_all();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&export)) {
+            self.export_all();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&find)) {
             self.focus_search = true;

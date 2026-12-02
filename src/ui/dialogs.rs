@@ -7,7 +7,7 @@ use repocrate::core::{language, tasks, tokens};
 use super::icons;
 use super::theme;
 use super::widgets::{self, icon_button};
-use crate::app::{Dialog, RepoCrateApp};
+use crate::app::{Dialog, PendingAction, RepoCrateApp};
 use crate::settings::{self, Workspace};
 
 impl RepoCrateApp {
@@ -35,7 +35,7 @@ impl RepoCrateApp {
                     (screen.width() * 0.78, screen.height() * 0.78)
                 }
                 Dialog::ConfirmUseFolder { .. } => (440.0, 0.0),
-                Dialog::ConfirmSensitiveCopy => (520.0, 0.0),
+                Dialog::ConfirmSensitive(_) => (520.0, 0.0),
                 _ => (screen.width().min(640.0) - 40.0, screen.height() * 0.7),
             };
             ui.set_width(w.max(320.0));
@@ -49,7 +49,9 @@ impl RepoCrateApp {
                 Dialog::ConfirmUseFolder { workspace } => {
                     self.confirm_folder_dialog(ui, workspace, &mut close)
                 }
-                Dialog::ConfirmSensitiveCopy => self.confirm_sensitive_dialog(ui, &mut close),
+                Dialog::ConfirmSensitive(action) => {
+                    self.confirm_sensitive_dialog(ui, *action, &mut close)
+                }
             }
         });
         if resp.should_close() || close {
@@ -574,8 +576,19 @@ impl RepoCrateApp {
 
     // ------------------------------------------------------------ sensitive copy
 
-    fn confirm_sensitive_dialog(&mut self, ui: &mut egui::Ui, close: &mut bool) {
+    fn confirm_sensitive_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+        action: PendingAction,
+        close: &mut bool,
+    ) {
         let p = self.palette;
+        let exporting = action == PendingAction::Export;
+        let destination = if exporting {
+            "written to the exported file"
+        } else {
+            "pasted into the prompt"
+        };
         let sensitive = self.selected_sensitive();
         if sensitive.is_empty() {
             *close = true;
@@ -583,7 +596,7 @@ impl RepoCrateApp {
         }
         self.dialog_title(ui, icons::WARNING, "Sensitive files selected", close);
         ui.label(format!(
-            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be pasted into the prompt.",
+            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be {destination}.",
             sensitive.len()
         ));
         ui.add_space(6.0);
@@ -596,17 +609,35 @@ impl RepoCrateApp {
             });
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, &p, Some(icons::WARNING), "Copy anyway").clicked() {
+            let anyway = if exporting {
+                "Export anyway"
+            } else {
+                "Copy anyway"
+            };
+            if widgets::secondary_button(ui, &p, Some(icons::WARNING), anyway).clicked() {
                 *close = true;
-                self.copy_all_confirmed();
+                if exporting {
+                    self.export_all_confirmed();
+                } else {
+                    self.copy_all_confirmed();
+                }
             }
-            if widgets::primary_button(ui, &p, "Deselect them and copy", true, None).clicked() {
+            let deselect = if exporting {
+                "Deselect them and export"
+            } else {
+                "Deselect them and copy"
+            };
+            if widgets::primary_button(ui, &p, deselect, true, None).clicked() {
                 for i in sensitive {
                     self.selected[i] = false;
                 }
                 self.mark_selection_changed();
                 *close = true;
-                self.copy_all_confirmed();
+                if exporting {
+                    self.export_all_confirmed();
+                } else {
+                    self.copy_all_confirmed();
+                }
             }
             if widgets::secondary_button(ui, &p, None, "Cancel").clicked() {
                 *close = true;
@@ -737,11 +768,17 @@ impl RepoCrateApp {
             *close = true;
             return;
         };
-        self.dialog_title(ui, icons::CLIPBOARD_TEXT, "Copied Content Detail", close);
+        let exported = e.label.ends_with("export");
+        let (title, done) = if exported {
+            ("Exported Content Detail", "Exported")
+        } else {
+            ("Copied Content Detail", "Copied")
+        };
+        self.dialog_title(ui, icons::CLIPBOARD_TEXT, title, close);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "Copied on {}",
+                    "{done} on {}",
                     settings::format_timestamp(e.timestamp)
                 ))
                 .color(p.text_secondary),
@@ -952,6 +989,6 @@ fn dialog_key(d: &Dialog) -> &'static str {
         Dialog::HistoryDetail(_) => "history-detail",
         Dialog::CustomTasks => "tasks",
         Dialog::ConfirmUseFolder { .. } => "confirm",
-        Dialog::ConfirmSensitiveCopy => "confirm-sensitive",
+        Dialog::ConfirmSensitive(_) => "confirm-sensitive",
     }
 }

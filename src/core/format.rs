@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +92,26 @@ impl OutputStyle {
             }
         }
     }
+
+    /// Extension of an exported payload file for this style.
+    pub fn default_extension(self) -> &'static str {
+        match self {
+            OutputStyle::Structured => "xml",
+            OutputStyle::PasteMax => "txt",
+        }
+    }
+}
+
+/// File name suggested by the export dialog: `<repo>-prompt.<ext>`, where `<repo>` is the
+/// opened folder's directory name (`repocrate` when there is none).
+pub fn default_file_name(style: OutputStyle, root_display: &str) -> String {
+    let repo = Path::new(root_display)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("repocrate");
+    format!("{repo}-prompt.{}", style.default_extension())
 }
 
 pub struct CopyOptions<'a> {
@@ -590,5 +611,55 @@ mod tests {
         );
         // PasteMax appends "\n```" after the content, which keeps its final newline.
         assert!(pm.contains("```rust\nfn a() {}\n\n```"), "{pm}");
+    }
+
+    #[test]
+    fn export_file_names_follow_style_and_root() {
+        assert_eq!(
+            default_file_name(OutputStyle::Structured, "D:/GIT/RepoCrate"),
+            "RepoCrate-prompt.xml"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, "/home/me/my-app"),
+            "my-app-prompt.txt"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::Structured, "/home/me/my-app/"),
+            "my-app-prompt.xml"
+        );
+        // No usable root: the app name is the fallback.
+        assert_eq!(
+            default_file_name(OutputStyle::Structured, ""),
+            "repocrate-prompt.xml"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::Structured, "   "),
+            "repocrate-prompt.xml"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, "/"),
+            "repocrate-prompt.txt"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, "."),
+            "repocrate-prompt.txt"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, ".."),
+            "repocrate-prompt.txt"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                default_file_name(OutputStyle::Structured, r"D:\GIT\RepoCrate"),
+                "RepoCrate-prompt.xml"
+            );
+            assert_eq!(
+                default_file_name(OutputStyle::Structured, r"C:\"),
+                "repocrate-prompt.xml"
+            );
+        }
+        assert_eq!(OutputStyle::Structured.default_extension(), "xml");
+        assert_eq!(OutputStyle::PasteMax.default_extension(), "txt");
     }
 }

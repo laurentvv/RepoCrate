@@ -443,7 +443,8 @@ Recounting the full payload…"
             ui.add_space(6.0);
 
             // Copy bar: options, then the copy button (on its own row when space is short).
-            let wide = ui.available_width() >= 1040.0;
+            // The threshold leaves room for the options row plus the three buttons.
+            let wide = ui.available_width() >= 1092.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 let mut tree = self.s.include_tree;
@@ -528,6 +529,9 @@ Recounting the full payload…"
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(200));
         }
+        // The options row above uses a wider spacing; the buttons stay on the narrow one
+        // so wide and narrow layouts look the same.
+        ui.spacing_mut().item_spacing.x = 8.0;
         let label = if just_copied {
             format!("{}  Copied!", icons::CHECK)
         } else {
@@ -538,6 +542,23 @@ Recounting the full payload…"
             .clicked()
         {
             self.copy_all();
+        }
+        if ui
+            .add_enabled_ui(n > 0, |ui| {
+                widgets::icon_button_sized(
+                    ui,
+                    &p,
+                    icons::FLOPPY_DISK,
+                    "Export to a file — Ctrl+Shift+S",
+                    34.0,
+                    17.0,
+                    false,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            self.export_all();
         }
         if widgets::icon_button_sized(
             ui,
