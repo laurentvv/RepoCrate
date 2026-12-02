@@ -118,7 +118,7 @@ was reproduced with both scanners on a test repository.
 
 | | PasteMax | RepoCrate |
 |---|---|---|
-| **Secret files** (`.env`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`, `.ssh/`, `.aws/`…) not listed in `.gitignore` | Selected on first open and copied into the prompt | Flagged **Sensitive**, never selected automatically, confirmation before copying them |
+| **Secret files** (`.env`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`, `.ssh/`, `.aws/`…) not listed in `.gitignore` | Selected on first open and copied into the prompt | Flagged **Sensitive**, never selected automatically, confirmation before copying or exporting them |
 | **Copy history** | Last 20 full payloads kept in plain text, no size limit, cannot be turned off | 1 MB per entry, 5 MB in total, can be turned off (which erases it) |
 | **File names in the output** | Written verbatim: a crafted name can forge lines such as `<user_instructions>` | XML-escaped, control characters neutralised (structured format) |
 | **Paths sent to the model** | Absolute, revealing local folder names | Relative to the repository (structured format) |
@@ -142,7 +142,7 @@ Dependency check: the 457 crates in `Cargo.lock` have no known vulnerability in 
 | **Remembered between sessions** | One global selection; instructions and "include file tree" are reset | Selection and folded folders **per repository**, instructions, task, output style, model and toggles |
 | **Model list offline** | Cached for 1 hour, then an error and no context gauge | Last cached list whatever its age, then generic 32K–1M context sizes |
 | **Opening a folder** | Folder picker, workspaces | Folder picker, workspaces, recent folders, **drag & drop**, `repocrate <folder>` (the MSI adds it to `PATH`) |
-| **Keyboard** | <kbd>Esc</kbd> to cancel a scan | <kbd>Ctrl</kbd>+<kbd>O</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>F5</kbd>, <kbd>Esc</kbd> |
+| **Keyboard** | <kbd>Esc</kbd> to cancel a scan | <kbd>Ctrl</kbd>+<kbd>O</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>F5</kbd>, <kbd>Esc</kbd> |
 | **Sorting** | Tokens or name | Tokens, name or path |
 | **Search** | File names and paths | File names and paths, or **inside file contents** (one toggle) |
 | **Git** | None | **Select changed files** in one click: uncommitted changes, or everything that differs from the default branch (the content of a pull request) |
@@ -189,7 +189,7 @@ from source) and has no update checker yet.
 
 **Safety**
 - Files that usually hold secrets (`.env`, keys, certificates, `.npmrc`, `.ssh/`, `.aws/`…) are flagged
-  **Sensitive**, never selected automatically, and copying them asks for confirmation.
+  **Sensitive**, never selected automatically, and copying or exporting them asks for confirmation.
 - File names are XML-escaped in the structured output, so a crafted name cannot inject markup.
 - Large files are previewed truncated; the model-list request uses HTTPS only, with a timeout.
 - See [`SECURITY.md`](SECURITY.md) to report a vulnerability.
@@ -323,7 +323,7 @@ repocrate-cli . --changed --compress --style pastemax | less
 
 | Option | Effect |
 |---|---|
-| `-o, --out <FILE>` / `-c, --copy` | Write to a file / to the clipboard (default: stdout) |
+| `-o, --out <FILE>` / `-c, --copy` | Write to a file (the payload the app's **Export** button writes) / to the clipboard (default: stdout) |
 | `-i, --instructions <TEXT>`, `--instructions-file <FILE>` | Instructions, appended as `<user_instructions>` |
 | `--style structured\|pastemax`, `--sort …`, `--no-tree`, `--include-binary` | Same output options as the app |
 | `--compress` | Lossy compaction of code (comments, blank lines) |

@@ -35,7 +35,7 @@ pub enum Dialog {
     ConfirmUseFolder {
         workspace: String,
     },
-    ConfirmSensitiveCopy,
+    ConfirmSensitive(PendingAction),
 }
 
 /// What the sensitive-file confirmation dialog leads to.
@@ -128,8 +128,6 @@ pub struct RepoCrateApp {
     git_select_rx: Option<Receiver<Result<Vec<String>, String>>>,
 
     pub dialog: Option<Dialog>,
-    /// What a pending confirmation dialog (sensitive files) will do once confirmed.
-    pub pending_action: PendingAction,
     pub toast: Option<Toast>,
     pub copied_at: Option<Instant>,
     pub ctx: egui::Context,
@@ -204,7 +202,6 @@ impl RepoCrateApp {
             git_probe_rx: None,
             git_select_rx: None,
             dialog: None,
-            pending_action: PendingAction::Copy,
             toast: None,
             copied_at: None,
             ctx: cc.egui_ctx.clone(),
@@ -947,8 +944,7 @@ impl RepoCrateApp {
             return;
         }
         if !self.selected_sensitive().is_empty() {
-            self.pending_action = PendingAction::Copy;
-            self.dialog = Some(Dialog::ConfirmSensitiveCopy);
+            self.dialog = Some(Dialog::ConfirmSensitive(PendingAction::Copy));
             return;
         }
         self.copy_all_confirmed();
@@ -987,8 +983,7 @@ impl RepoCrateApp {
             return;
         }
         if !self.selected_sensitive().is_empty() {
-            self.pending_action = PendingAction::Export;
-            self.dialog = Some(Dialog::ConfirmSensitiveCopy);
+            self.dialog = Some(Dialog::ConfirmSensitive(PendingAction::Export));
             return;
         }
         self.export_all_confirmed();
@@ -1004,9 +999,12 @@ impl RepoCrateApp {
         }
         let style = self.s.output_style;
         let suggested = format::default_file_name(style, self.s.folder.as_deref().unwrap_or(""));
+        let ext = style.default_extension();
         let target = rfd::FileDialog::new()
             .set_title("Export the prompt to a file")
             .set_file_name(&suggested)
+            .add_filter(format!("Prompt file (*.{ext})"), &[ext])
+            .add_filter("All files", &["*"])
             .save_file();
         let Some(path) = target else {
             return;

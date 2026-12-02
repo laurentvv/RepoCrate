@@ -6,11 +6,11 @@ All notable changes to RepoCrate. Versions follow [Semantic Versioning](https://
 
 ### Added
 
-- **Export to a file**: a button next to *Copy all selected* (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>)
-  writes the payload to a file through the native save dialog — `repocrate-prompt.xml` is suggested in the
-  *Structured XML* style, `repocrate-prompt.txt` in *PasteMax classic* (prefixed with the repository's
-  name). Exports are recorded in the copy history with an `export` label, and the sensitive-file
-  confirmation applies to them too.
+- **Export to a file**: a button next to **Copy all selected** (or Ctrl+Shift+S)
+  writes the payload to a file through the native save dialog — suggested as `<repository>-prompt.xml`
+  in the **Structured XML** style, `<repository>-prompt.txt` in **PasteMax classic** (`repocrate-prompt.*`
+  when no folder is open). Exports are recorded in the copy history with an `N files · export` label, and
+  the sensitive-file confirmation applies to them too.
 
 ## [0.2.0] - 2026-12-01
 

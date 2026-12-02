@@ -623,15 +623,42 @@ mod tests {
             default_file_name(OutputStyle::PasteMax, "/home/me/my-app"),
             "my-app-prompt.txt"
         );
+        assert_eq!(
+            default_file_name(OutputStyle::Structured, "/home/me/my-app/"),
+            "my-app-prompt.xml"
+        );
         // No usable root: the app name is the fallback.
         assert_eq!(
             default_file_name(OutputStyle::Structured, ""),
             "repocrate-prompt.xml"
         );
         assert_eq!(
+            default_file_name(OutputStyle::Structured, "   "),
+            "repocrate-prompt.xml"
+        );
+        assert_eq!(
             default_file_name(OutputStyle::PasteMax, "/"),
             "repocrate-prompt.txt"
         );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, "."),
+            "repocrate-prompt.txt"
+        );
+        assert_eq!(
+            default_file_name(OutputStyle::PasteMax, ".."),
+            "repocrate-prompt.txt"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                default_file_name(OutputStyle::Structured, r"D:\GIT\RepoCrate"),
+                "RepoCrate-prompt.xml"
+            );
+            assert_eq!(
+                default_file_name(OutputStyle::Structured, r"C:\"),
+                "repocrate-prompt.xml"
+            );
+        }
         assert_eq!(OutputStyle::Structured.default_extension(), "xml");
         assert_eq!(OutputStyle::PasteMax.default_extension(), "txt");
     }
