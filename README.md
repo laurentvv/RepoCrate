@@ -147,6 +147,7 @@ Dependency check: the 457 crates in `Cargo.lock` have no known vulnerability in 
 | **Search** | File names and paths | File names and paths, or **inside file contents** (one toggle) |
 | **Git** | None | **Select changed files** in one click: uncommitted changes, or everything that differs from the default branch (the content of a pull request) |
 | **Over the context limit** | The gauge turns red | The gauge turns red, and **Fit** deselects the largest files until the payload fits |
+| **Export to a file** | None | One click (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) writes the payload to a `.xml`/`.txt` file for assistants that accept uploads |
 | **Token savings** | None | Optional **Compact code**: drops full-line comments and blank lines from code, shows the tokens saved |
 | **Command line** | None (the app only) | **`repocrate-cli`**: same scan and output from a terminal or a script (stdout, file or clipboard, git filters, token budget) |
 | **Status** | Unmaintained | Actively developed |
@@ -176,6 +177,9 @@ from source) and has no update checker yet.
 - Exact token count of the final clipboard payload (tiktoken `o200k_base`, embedded, works offline).
 - Context gauge for the selected model, with warnings at 75 %, 90 % and over the limit; **Fit** deselects
   the largest files until the payload fits.
+- **Export to a file** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>): the same payload written through the
+  native save dialog, suggested as `<repository>-prompt.xml` (Structured XML) or `.txt` (PasteMax classic) —
+  handy to upload the prompt to assistants that accept file attachments. Exports land in the copy history.
 - Two output styles (see below), optional file map, optional list of binary files.
 - Optional **Compact code** (lossy, off by default): full-line comments and blank lines are dropped from
   code, trailing spaces everywhere; indentation and comments sharing a line with code are kept. The
@@ -240,6 +244,10 @@ The **PasteMax classic** style reproduces PasteMax's output byte for byte (`<fil
 `File: <absolute path>` blocks inside `<file_contents>`, then `<user_instructions>`), verified against
 PasteMax's own formatter, so existing prompts and habits keep working.
 
+Both styles are what the **Export to a file** button writes: Structured XML as a `.xml` file, PasteMax
+classic as `.txt`. The payload is byte-identical to the copied one, so the file can be attached or
+uploaded wherever pasting is impractical.
+
 > **About token counts.** Counts use OpenAI's `o200k_base` tokenizer and are shown as estimates (≈).
 > Claude and Gemini use their own tokenizers, so their counts will differ; recent Claude models count
 > roughly 30 % more tokens for the same text.
@@ -290,13 +298,14 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 2. Tick the files and folders you want. Everything usable is selected the first time you open a repository.
 3. Optionally pick a **task type** and write your instructions.
 4. Choose the target **model** to check the context gauge.
-5. Press **Copy all selected** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) and paste into your assistant.
+5. Press **Copy all selected** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd>) and paste into your assistant, or **Export** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) to save the same payload to a file you can upload.
 
 | Shortcut | Action |
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open a folder |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search the file tree |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy all selected files |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | Export the payload to a file |
 | <kbd>F5</kbd> | Rescan the folder |
 | <kbd>Esc</kbd> | Cancel a running scan |
 

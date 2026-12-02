@@ -542,6 +542,19 @@ Recounting the full payload…"
         if widgets::icon_button_sized(
             ui,
             &p,
+            icons::FLOPPY_DISK,
+            "Export to a file — Ctrl+Shift+S",
+            34.0,
+            17.0,
+            false,
+        )
+        .clicked()
+        {
+            self.export_all();
+        }
+        if widgets::icon_button_sized(
+            ui,
+            &p,
             icons::CLOCK_COUNTER_CLOCKWISE,
             "Copy history",
             34.0,

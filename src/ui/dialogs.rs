@@ -7,7 +7,7 @@ use repocrate::core::{language, tasks, tokens};
 use super::icons;
 use super::theme;
 use super::widgets::{self, icon_button};
-use crate::app::{Dialog, RepoCrateApp};
+use crate::app::{Dialog, PendingAction, RepoCrateApp};
 use crate::settings::{self, Workspace};
 
 impl RepoCrateApp {
@@ -576,6 +576,8 @@ impl RepoCrateApp {
 
     fn confirm_sensitive_dialog(&mut self, ui: &mut egui::Ui, close: &mut bool) {
         let p = self.palette;
+        let exporting = self.pending_action == PendingAction::Export;
+        let verb = if exporting { "exported" } else { "pasted" };
         let sensitive = self.selected_sensitive();
         if sensitive.is_empty() {
             *close = true;
@@ -583,7 +585,7 @@ impl RepoCrateApp {
         }
         self.dialog_title(ui, icons::WARNING, "Sensitive files selected", close);
         ui.label(format!(
-            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be pasted into the prompt.",
+            "{} selected file(s) look like secrets (keys, .env, credentials). Their content would be {verb} into the prompt.",
             sensitive.len()
         ));
         ui.add_space(6.0);
@@ -596,17 +598,35 @@ impl RepoCrateApp {
             });
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, &p, Some(icons::WARNING), "Copy anyway").clicked() {
+            let anyway = if exporting {
+                "Export anyway"
+            } else {
+                "Copy anyway"
+            };
+            if widgets::secondary_button(ui, &p, Some(icons::WARNING), anyway).clicked() {
                 *close = true;
-                self.copy_all_confirmed();
+                if exporting {
+                    self.export_all_confirmed();
+                } else {
+                    self.copy_all_confirmed();
+                }
             }
-            if widgets::primary_button(ui, &p, "Deselect them and copy", true, None).clicked() {
+            let deselect = if exporting {
+                "Deselect them and export"
+            } else {
+                "Deselect them and copy"
+            };
+            if widgets::primary_button(ui, &p, deselect, true, None).clicked() {
                 for i in sensitive {
                     self.selected[i] = false;
                 }
                 self.mark_selection_changed();
                 *close = true;
-                self.copy_all_confirmed();
+                if exporting {
+                    self.export_all_confirmed();
+                } else {
+                    self.copy_all_confirmed();
+                }
             }
             if widgets::secondary_button(ui, &p, None, "Cancel").clicked() {
                 *close = true;
